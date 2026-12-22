@@ -20,13 +20,23 @@ class RemoteSettings(BaseModel):
     alias: str
 
 
+class BlobSettings(BaseModel):
+    # Without a bucket, a hosted store keeps attached files' links only.
+    bucket: str | None = None
+    prefix: str = ""
+    endpoint_url: str | None = None
+    region: str | None = None
+
+
 class Settings(BaseSettings):
     mode: Literal["hosted", "local"] = "hosted"
     home: Path = Path("~/.cairn")
     db: DBSettings = DBSettings()
+    blobs: BlobSettings = BlobSettings()
     store_alias: str = "cairn"
     setup_token: str | None = None
     log_level: str = "INFO"
+    status_ttl_days: int = 30
     json_logs: bool = False
 
     model_config = SettingsConfigDict(env_prefix="CAIRN_", env_nested_delimiter="__")

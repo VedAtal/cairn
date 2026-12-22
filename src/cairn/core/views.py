@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from ..db.schema import change_log, entries, links, nodes, users
+from ..db.schema import change_log, entries, links, nodes, projects, users
 from ..models import Archived, Change, Graph, GraphEdge, GraphNode, LinkOut
 from .access import Scope
 
@@ -59,18 +59,27 @@ async def archived(conn: AsyncConnection, scope: Scope, alias: str, limit: int =
     return sorted(out, key=lambda a: a.at, reverse=True)[:limit]
 
 
-async def graph(conn: AsyncConnection, scope: Scope, alias: str, project_id: int) -> Graph:
-    """One project's live nodes, plus cross-links between them (entry links folded onto their nodes)."""
-    scope.require_read(project_id)
-    rows = (await conn.execute(select(nodes.c.id, nodes.c.parent_id, nodes.c.title, nodes.c.inject).where(
-        nodes.c.project_id == project_id, nodes.c.is_searchable).order_by(nodes.c.path))).all()
+async def graph(conn: AsyncConnection, scope: Scope, alias: str, project_id: int | None) -> Graph:
+    # One project's pages, or with None every readable project's under a root per project; entry links fold onto pages.
+    if project_id is not None:
+        scope.require_read(project_id)
+    pids = [project_id] if project_id is not None else sorted(scope.readable)
+    rows = (await conn.execute(select(nodes.c.id, nodes.c.parent_id, nodes.c.project_id, nodes.c.title,
+                                      nodes.c.inject).where(nodes.c.project_id.in_(pids), nodes.c.is_searchable)
+                               .order_by(nodes.c.project_id, nodes.c.path))).all()
     counts: dict[int, int] = dict((await conn.execute(select(entries.c.node_id, func.count()).where(
-        entries.c.project_id == project_id, entries.c.is_searchable).group_by(entries.c.node_id))).all())
+        entries.c.project_id.in_(pids), entries.c.is_searchable).group_by(entries.c.node_id))).all())
     live = {r.id for r in rows}
-    graph_nodes = [GraphNode(ref=f"{alias}:n{r.id}", title=r.title, inject=r.inject, entries=counts.get(r.id, 0),
-                             parent=f"{alias}:n{r.parent_id}" if r.parent_id in live else None) for r in rows]
+    roots = [] if project_id is not None else [
+        GraphNode(ref=f"{alias}:p{pr.id}", title=pr.name, parent=None, entries=0, inject=False)
+        for pr in await conn.execute(select(projects.c.id, projects.c.name).where(projects.c.id.in_(pids)))]
+    top = (lambda r: None) if project_id is not None else (lambda r: f"{alias}:p{r.project_id}")
+    graph_nodes = roots + [GraphNode(ref=f"{alias}:n{r.id}", title=r.title, inject=r.inject,
+                                     entries=counts.get(r.id, 0),
+                                     parent=f"{alias}:n{r.parent_id}" if r.parent_id in live else top(r))
+                           for r in rows]
     raw = (await conn.execute(select(links.c.from_kind, links.c.from_id, links.c.to_kind, links.c.to_id,
-                                     links.c.reason).where(links.c.project_id == project_id))).all()
+                                     links.c.reason).where(links.c.project_id.in_(pids)))).all()
     seen = await _visible(conn, scope, {(r[0], r[1]) for r in raw} | {(r[2], r[3]) for r in raw})
     edges: dict[tuple[int, int], list[str]] = {}
     for fk, fi, tk, ti, why in raw:

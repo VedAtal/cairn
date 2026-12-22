@@ -67,7 +67,7 @@ GOLDEN = [
     Entry("data/pipelines/kafka", "gotcha",
           "kafkaConsumerGroup rebalances stall ingestion when max.poll.interval.ms is exceeded",
           "Long batches block the poll loop; the broker evicts the consumer and partitions rebalance.", key="consumer"),
-    Entry("data/warehouse", "practice", "Run dbt with --full-refresh only after a schema change",
+    Entry("data/warehouse", "rule", "Run dbt with --full-refresh only after a schema change",
           "Incremental models otherwise rebuild from scratch and burn warehouse credits.", key="dbt"),
     Entry("mobile/ios/push", "open_question", "Do APNs device tokens change after restoring an iPhone from backup?",
           "We saw duplicate pushes after restores but could not reproduce it on iOS 18.", key="apns"),
@@ -141,7 +141,7 @@ IDENTS = ["ERR_CONN_RESET", "max_connections", "RetryPolicy", "user_id", "HttpCl
 WORDS = ["quiescence", "backpressure", "thundering herd", "split brain", "hysteresis", "jitter", "debounce",
          "fan-out", "head-of-line blocking", "write amplification", "idempotency", "tombstoning"]
 KEYWORDS = ["latency", "reliability", "cost", "security", "migration", "performance", "oncall"]
-TYPES = ["general", "gotcha", "gotcha", "decision", "reference", "practice", "open_question"]
+TYPES = ["general", "gotcha", "gotcha", "decision", "reference", "rule", "open_question"]
 
 
 def _generate(n: int) -> list[Entry]:
@@ -207,7 +207,7 @@ QUERIES = [
     Query(("refund|proration",)),
     Query(("loader",)),
     Query(("pipeline_runner|PipelineRunner",)),
-    Query(("nightly batch|cron",), types=("practice", "reference")),
+    Query(("nightly batch|cron",), types=("rule", "reference")),
     Query(("pool",)),
     Query(("redis", "shared"), within="mobile"),
 ]

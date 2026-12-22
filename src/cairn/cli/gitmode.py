@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 import re
@@ -14,7 +13,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from . import local
-from .config import NETWORK_ERRORS, CliError, fetch, home, local_port, proven_token, read_toml, update_toml
+from .config import CliError, fetch, home, local_port, network_errors, proven_token, read_toml, update_toml
 
 _HOSTED = re.compile(r"^(?:[a-z+]+://)?(?:[^@/]+@)?(github\.com|gitlab\.com)[:/](.+?)(?:\.git)?/?$")
 
@@ -100,6 +99,8 @@ def restore(source: str | None, port: int | None, service: bool) -> None:
         raise CliError(f"no mirror at {repo}; pass the repo to restore from")
     done = False
     try:
+        import asyncio  # not at the top: every hook imports this module, and asyncio alone takes 15 ms
+
         asyncio.run(_restore(f"sqlite:///{db}", _read(repo)))
         done = True
     except Exception as exc:
@@ -132,6 +133,8 @@ def _read(repo: Path) -> dict[str, str]:
 
 
 async def _restore(url: str, files: dict[str, str]) -> None:
+    import asyncio
+
     from ..core import admin, mirror
     from ..db import migrate
     from ..db.engine import make_engine
@@ -165,7 +168,7 @@ def _check_remote(url: str, private_ok: bool) -> str:
         host, path = found[1], found[2]
         api = (f"https://api.github.com/repos/{path}" if host == "github.com"
                else f"https://gitlab.com/api/v4/projects/{quote(path, safe='')}")
-        with suppress(*NETWORK_ERRORS):
+        with suppress(*network_errors()):
             code = fetch(api)[0]
     if code == 404:  # asked anonymously, private and missing repos both answer 404
         return url

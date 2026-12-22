@@ -14,8 +14,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select, update
 
-from cairn.cli import config
-from cairn.cli import main as cli_main
+from cairn.cli import config, hooks
 from cairn.core import accounts, maintenance
 from cairn.core.access import Principal
 from cairn.core.store import RemoteStore, SqlStore
@@ -191,13 +190,59 @@ def test_clients_send_the_token_only_to_a_proven_server(squatter: tuple[int, dic
     assert config.proven_token(port) == "the-token"
 
 
-def test_resumed_sessions_skip_unchanged_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sessions_remember_the_context_they_were_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CAIRN_HOME", str(tmp_path))
-    started, resumed = {"session_id": "s1", "source": "startup"}, {"session_id": "s1", "source": "resume"}
-    assert not cli_main._unchanged_on_resume(started, "notes")
-    assert cli_main._unchanged_on_resume(resumed, "notes")
-    assert not cli_main._unchanged_on_resume(resumed, "new notes")
-    assert not cli_main._unchanged_on_resume({**resumed, "session_id": "s2"}, "new notes")
-    assert not cli_main._unchanged_on_resume({"source": "resume"}, "new notes")
-    marker = tmp_path / "cache" / f"session-{hashlib.sha256(b's1').hexdigest()[:32]}"
-    assert marker.read_text() == hashlib.sha256(b"new notes").hexdigest()
+    s1, s2 = hooks._marker({"session_id": "s1"}), hooks._marker({"session_id": "s2"})
+    assert s1 and s2 and hooks._marker({}) is None
+    assert s1 == tmp_path / "cache" / f"session-{hashlib.sha256(b's1').hexdigest()[:32]}"
+    code = {"key": "flagged me:n2", "label": "me · Code", "digest": "a"}
+    first = [code, {"key": "flagged me:n9", "label": "me · Ops", "digest": "b"}]
+    config.write_private(s1, "4f2a")  # a record from before pages had digests of their own: as if none
+    changed, gone, now = hooks._pages_changed(s1, first)
+    assert (changed, gone) == (["flagged me:n2", "flagged me:n9"], [])
+    config.write_private(s1, json.dumps(now))
+    assert hooks._pages_changed(s1, first)[:2] == ([], [])
+    assert hooks._pages_changed(s1, [code | {"digest": "c"}])[:2] == (["flagged me:n2"], ["me · Ops"])
+    assert hooks._pages_changed(s2, first)[0] == ["flagged me:n2", "flagged me:n9"]  # each session its own record
+
+
+def test_prompt_hook_stays_silent_without_a_session_or_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAIRN_HOME", str(tmp_path))
+    assert hooks.run(8000, {"hook_event_name": "UserPromptSubmit"}) == {}
+    assert hooks.run(8000, {"hook_event_name": "UserPromptSubmit", "session_id": "s1"}) == {}
+
+
+def test_a_subagents_drafts_reach_the_main_session_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAIRN_HOME", str(tmp_path))
+    marker = hooks._marker({"session_id": "s1"})
+    assert marker
+    config.write_private(hooks._pending(marker), "- acme:e9 general on acme:n1: Ledger ids are UUIDv7\n")
+    prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "go on"}
+    marker.touch()  # a fresh refresh throttle, so the prompt hook stays offline
+    assert hooks.run(8000, prompt | {"agent_id": "a2"}) == {}  # a subagent never takes them
+    said = hooks.run(8000, prompt)["hookSpecificOutput"]["additionalContext"]
+    assert said.startswith(hooks.DRAFTS) and "acme:e9" in said
+    assert hooks.run(8000, prompt) == {}
+
+
+def test_guarded_commands_show_their_rules_once_per_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAIRN_HOME", str(tmp_path))
+    marker = hooks._marker({"session_id": "s1"})
+    assert marker
+    push = {"ref": "acme:e7", "title": "Review before pushing", "body": "", "actions": [r"\bgit push\b"]}
+    hooks._cache_actions(marker, "main", [push, {"ref": "acme:e8", "title": "Brief subagents", "body": "",
+                                                 "actions": ["git"]}], replace=True)
+    hooks._cache_actions(marker, "subagent", [push], replace=True)
+
+    def pre(tool: str, tool_input: dict[str, str], agent: str | None = None) -> dict[str, Any]:
+        return hooks.run(8000, {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": tool,
+                                "tool_input": tool_input} | ({"agent_id": agent} if agent else {}))
+
+    def bash(command: str, agent: str | None = None) -> str:
+        out = pre("Bash", {"command": command}, agent)
+        return str(out["hookSpecificOutput"]["additionalContext"]) if out else ""
+
+    first = bash("git push origin main")
+    assert "acme:e7: Review before pushing" in first and "acme:e8" in first
+    assert bash("git push origin main") == "" and bash("ls") == ""
+    assert "acme:e7" in bash("git push", agent="a1") and "acme:e8" not in bash("git status", agent="a1")

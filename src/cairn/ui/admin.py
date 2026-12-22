@@ -4,11 +4,13 @@ from collections import defaultdict
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ..core.access import Principal
+from ..core.write import slugify
 from ..models import AdminRequest, Archived, Change, WriteRequest
-from .base import federation, form, problem, render, user
+from ..routers.api import federation
+from .base import form, problem, render, user
 
 router = APIRouter(prefix="/ui")
 PAGE = 50
@@ -23,6 +25,37 @@ _DONE = {"create_key": "Key created. Copy it now: it is shown only once.", "revo
          "create_team": "Created team {team}.", "set_team_member": "Updated {email} in {team}.",
          "create_project": "Created project {project}.", "archive_project": "Archived {project}.",
          "unarchive_project": "Restored {project}.", "set_project_member": "Updated {email} in {project}."}
+
+
+@router.get("/projects/new")
+async def new_project(request: Request) -> Response:
+    return await _new_project(request, await user(request), {}, None)
+
+
+@router.post("/projects/new")
+async def create_project(request: Request) -> Response:
+    p = await user(request)
+    f = await form(request)
+    slug = slugify(f.get("name", ""))
+    store, _, team = f.get("team", "").rpartition("/")
+    try:
+        made = await federation(request).admin(p, AdminRequest(op="create_project", store=store or None, args={
+            "team": team, "slug": slug, "name": f.get("name", "").strip()}))
+    except Exception as exc:
+        return await _new_project(request, p, f, problem(exc))
+    return RedirectResponse(f"/ui/r/{made.result['project']}?done=created", status_code=303)
+
+
+async def _new_project(request: Request, p: Principal, f: dict[str, str], error: str | None) -> Response:
+    teams: list[tuple[str, dict[str, Any]]] = []
+    for s in federation(request).stores:
+        try:
+            found = (await federation(request).admin(p, AdminRequest(op="teams", store=s.alias))).result["teams"]
+        except Exception as exc:
+            error = error or problem(exc)
+            continue
+        teams += [(s.alias, t) for t in found if t["admin"] and not t["archived"]]
+    return render(request, "project_new.html", teams=teams, f=f, error=error)
 
 
 def _store(request: Request, store: str | None) -> str:

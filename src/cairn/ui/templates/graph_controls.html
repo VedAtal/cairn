@@ -1,0 +1,14 @@
+    {% if project and not error %}
+    <div class="seg" role="group" aria-label="Layout">
+      <button type="button" data-layout="tree" aria-pressed="false">Tree</button>
+      <button type="button" data-layout="force" aria-pressed="false">Force</button>
+    </div>
+    <input type="search" id="graph-filter" placeholder="Highlight nodes by title" autocomplete="off">
+    <span id="graph-note" class="muted small"></span>
+    <span class="legend muted small">
+      <span><i class="sw-node"></i>node (size = entries)</span>
+      <span><i class="sw-inject"></i>injected</span>
+      <span><i class="sw-parent"></i>parent</span>
+      <span><i class="sw-link"></i>link</span>
+    </span>
+    {% endif %}

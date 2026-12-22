@@ -7,14 +7,16 @@ import secrets
 import shutil
 import sys
 import tomllib
-import urllib.error
-import urllib.request
-from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
 Table = dict[str, str | int | bool]
-NETWORK_ERRORS = (OSError, HTTPException)
+
+
+def network_errors() -> tuple[type[Exception], ...]:
+    from http.client import HTTPException  # not at the top: hooks that never fetch skip the http stack
+
+    return (OSError, HTTPException)
 
 
 class CliError(Exception):
@@ -73,7 +75,7 @@ def proven_token(port: int, timeout: float = 2.0) -> str:
     token, nonce = local_token(), secrets.token_hex(16)
     try:
         status, body = fetch(f"http://127.0.0.1:{port}/api/v1/hello?nonce={nonce}", timeout=timeout)
-    except NETWORK_ERRORS as exc:
+    except network_errors() as exc:
         raise CliError(f"the local Cairn server isn't answering on port {port}") from exc
     proof = body.get("proof") if status == 200 and isinstance(body, dict) else None
     # Another process could hold the port while Cairn is down; it must not learn the token.
@@ -97,10 +99,15 @@ def cairn_bin() -> str:
     return str(Path(found or argv0).resolve())
 
 
-def fetch(url: str, body: dict[str, Any] | None = None, token: str | None = None,
+def fetch(url: str, body: dict[str, Any] | bytes | None = None, token: str | None = None,
           timeout: float = 10.0) -> tuple[int, Any]:
-    request = urllib.request.Request(url, None if body is None else json.dumps(body).encode(),
-                                     {"Content-Type": "application/json", "Accept": "application/json"})
+    import urllib.error
+    import urllib.request
+
+    raw = isinstance(body, bytes)  # a file's bytes, sent as they are
+    data = body if isinstance(body, bytes) else None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data, {
+        "Content-Type": "application/octet-stream" if raw else "application/json", "Accept": "application/json"})
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     # Bypass proxies for loopback: a corporate HTTP_PROXY would swallow local calls.

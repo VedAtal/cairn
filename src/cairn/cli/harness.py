@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import hooks
 from .config import CliError, cairn_bin, local_port, remote, toml_value
 
 POINTER = ("Before non-trivial work in an unfamiliar area, search Cairn (the cairn MCP search tool) for prior "
@@ -17,7 +18,9 @@ MD_MARKERS = ("<!-- cairn:begin -->", "<!-- cairn:end -->")
 TOML_MARKERS = ("# >>> cairn (managed by cairn setup codex)", "# <<< cairn")
 MATCHER = "startup|resume|clear|compact|fork"
 READ_TOOLS = ["mcp__cairn__search", "mcp__cairn__get", "mcp__cairn__map"]
-WRITE_TOOL = "mcp__cairn__write"
+WRITE_TOOL, PAGE_TOOL = hooks.CAIRN_WRITES
+AFTER_TOOLS = "|".join((*hooks.FILE_TOOLS, *hooks.CAIRN_WRITES, "Agent"))  # Agent: a foreground subagent's drafts
+SKILLS = {"cairn-briefing": "briefing.md", "cairn-drafts": "drafts.md"}
 HINTS = {"claude": "cairn: start a new Claude Code session to load Cairn",
          "codex": "cairn: open /hooks in codex and trust the cairn hook",
          "claude-desktop": "cairn: quit and reopen Claude Desktop to load Cairn"}
@@ -89,23 +92,39 @@ def _claude(cairn: str, url: str | None, writes: bool) -> Changes:
     _put(config, ["mcpServers", "cairn"], server if url else None)
 
     settings = _load_json(settings_path)
-    hook = {"type": "command", "command": cairn, "args": ["inject", "--hook", "claude-code"], "timeout": 15}
-    _put(settings, ["hooks", "SessionStart"], _hook_entries(
-        settings.get("hooks", {}).get("SessionStart", []),
-        lambda h: h.get("command") == cairn and h.get("args", [])[:1] == ["inject"],
-        {"matcher": MATCHER, "hooks": [hook]} if url else None))
+    args = ["inject", "--hook", "claude-code"]
+    hook: dict[str, Any] = {"type": "command", "command": cairn, "args": args, "timeout": 15}
+    # Each start hook brings its share of the pages under the harness's per-hook cap on added context.
+    starts = [hook | {"args": [*args, "--part", str(i), "--parts", str(hooks.START_PARTS)]}
+              for i in range(hooks.START_PARTS)]
+    entries: dict[str, dict[str, Any]] = {
+        "SessionStart": {"matcher": MATCHER, "hooks": starts}, "UserPromptSubmit": {"hooks": [hook]},
+        "SubagentStart": {"hooks": starts}, "PreToolUse": {"matcher": "Bash", "hooks": [hook]},
+        "PostToolUse": {"matcher": AFTER_TOOLS, "hooks": [hook]}, "SubagentStop": {"hooks": [hook]}}
+    for event, entry in entries.items():
+        _put(settings, ["hooks", event], _hook_entries(
+            settings.get("hooks", {}).get(event, []),
+            lambda h: h.get("command") == cairn and h.get("args", [])[:1] == ["inject"],
+            entry if url else None))
     allow: list[str] = settings.get("permissions", {}).get("allow", [])
     if url:
-        allow = allow + [t for t in (READ_TOOLS + [WRITE_TOOL] if writes else READ_TOOLS) if t not in allow]
+        allow = allow + [t for t in (READ_TOOLS + [WRITE_TOOL, PAGE_TOOL] if writes else READ_TOOLS)
+                         if t not in allow]
     else:
-        allow = [t for t in allow if t not in [*READ_TOOLS, WRITE_TOOL]]
+        allow = [t for t in allow if t not in [*READ_TOOLS, WRITE_TOOL, PAGE_TOOL]]
     _put(settings, ["permissions", "allow"], allow)
+    # Status lives in Cairn; a local memory file beside it would drift from it.
+    if url:
+        settings["autoMemoryEnabled"] = False
+    else:
+        settings.pop("autoMemoryEnabled", None)
 
     skill = _skill().replace("\n---\n", "\ndisable-model-invocation: true\n---\n", 1)
     return {
         config_path: _dump_json(config_path, config),
         settings_path: _dump_json(settings_path, settings),
         home / ".claude/skills/cairn-wrapup/SKILL.md": skill if url else None,
+        **{home / f".claude/skills/{name}/SKILL.md": _skill(asset) if url else None for name, asset in SKILLS.items()},
         md_path: _block(_read(md_path), MD_MARKERS, POINTER if url else None),
     }
 
@@ -153,10 +172,10 @@ HARNESSES: dict[str, Callable[[str, str | None, bool], Changes]] = {
     "claude": _claude, "codex": _codex, "claude-desktop": _desktop}
 
 
-def _skill() -> str:
+def _skill(asset: str = "wrapup.md") -> str:
     from importlib import resources  # slow import; the startup hook never needs it
 
-    return (resources.files("cairn") / "assets" / "wrapup.md").read_text()
+    return (resources.files("cairn") / "assets" / asset).read_text()
 
 
 def _read(path: Path) -> str:

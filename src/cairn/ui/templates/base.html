@@ -4,31 +4,56 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Cairn{% endblock %}</title>
+  <script>document.documentElement.className = localStorage.getItem("cairn-theme") || "";</script>
   <link rel="stylesheet" href="/ui/static/cairn.css?v={{ assets }}">
   <script src="/ui/static/htmx.min.js?v={{ assets }}" defer></script>
+  <script src="/ui/static/cairn.js?v={{ assets }}" defer></script>
   {% block head %}{% endblock %}
 </head>
-<body hx-headers='{"X-CSRF": "{{ csrf }}"}'>
+<body hx-headers='{"X-CSRF": "{{ csrf }}"}'{% if me %} class="cr"{% endif %}>
   {% if me %}
-  <header class="topbar">
-    <a class="brand" href="/ui">Cairn</a>
-    <form class="search" action="/ui/search" method="get">
-      <input type="search" name="q" placeholder="Search: concepts separated by commas, variants by |" value="{{ q or '' }}"
-             autocomplete="off">
-    </form>
-    <nav>
-      <a href="/ui" {% if path == '/ui' %}aria-current="page"{% endif %}>Browse</a>
-      <a href="/ui/graph" {% if path.startswith('/ui/graph') %}aria-current="page"{% endif %}>Graph</a>
-      <a href="/ui/changes" {% if path.startswith('/ui/changes') %}aria-current="page"{% endif %}>Changes</a>
-      <a href="/ui/archived" {% if path.startswith('/ui/archived') %}aria-current="page"{% endif %}>Archived</a>
-      <a href="/ui/admin" {% if path.startswith('/ui/admin') %}aria-current="page"{% endif %}>Admin</a>
+  {% set nav = [("/ui", "Briefing", "g b"), ("/ui/review", "Review", "g v"), ("/ui/rules", "Rules", "g r"),
+                ("/ui/search", "Search", "/")] %}
+  <nav class="rail" aria-label="Cairn">
+    <a class="brand" href="/ui">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><ellipse cx="11" cy="18.2" rx="8.2" ry="3.1"></ellipse><ellipse cx="11.6" cy="12.4" rx="5.9" ry="2.7"></ellipse><ellipse cx="10.5" cy="7.3" rx="4" ry="2.2"></ellipse><ellipse cx="11.3" cy="3.2" rx="2.3" ry="1.5"></ellipse></svg>
+      <span class="wm">cairn</span><span class="store" title="Stores">{{ stores|join(" + ") }}</span>
+    </a>
+    <div class="navl">
+      {% for href, label, key in nav %}
+      <a class="nv{% if path == href or (href != '/ui' and path.startswith(href)) %} on{% endif %}" href="{{ href }}"
+         {% if key != "/" %}data-key="{{ key }}"{% endif %}><span>{{ label }}</span>
+        {%- if href == "/ui/review" %}<span class="cnt" id="waiting"{% if not all_waiting %} hidden{% endif %}>{{ all_waiting or "" }}</span>
+        {%- else %}<span class="kbd">{{ key }}</span>{% endif %}</a>
+      {% endfor %}
+    </div>
+    {% set here = path[6:].split("/")[0] if path.startswith("/ui/r/") else "" %}
+    <div class="tree" hx-get="/ui/rail?here={{ here|urlencode }}" hx-trigger="load" hx-swap="outerHTML"></div>
+    <div class="railfoot">
+      <span><span class="dotok"></span>{{ "Local server" if local else "Signed in" }}</span>
+      <span><a href="/ui/graph">Graph</a> · <a href="/ui/changes">Changes</a> · <a href="/ui/archived">Archived</a>
+        · <a href="/ui/admin">Admin</a></span>
       <form action="/ui/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="link" type="submit">Log out</button></form>
-    </nav>
-  </header>
+    </div>
+  </nav>
+  <div class="main">
+    <header class="top">
+      <div class="crumbs">{% block crumbs %}<span class="here">{{ self.title().split(" · ")[0] }}</span>{% endblock %}</div>
+      <form class="sbox" action="/ui/search" method="get" role="search">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="6" cy="6" r="4.3"></circle><path d="M9.3 9.3 12.5 12.5"></path></svg>
+        <input type="search" name="q" placeholder="Search notes, pages and artifacts" aria-label="Search"
+               autocomplete="off" data-key="/"><span class="kbd">/</span>
+      </form>
+      <button class="ib" type="button" data-theme aria-label="Switch between light and dark"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="M8 1.8a6.2 6.2 0 0 1 0 12.4z" fill="currentColor"></path></svg></button>
+    </header>
+    <main class="{% block main_class %}page{% endblock %}">
+      {% if flash %}<div class="banner ok" role="status">{{ flash }}</div>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+  {% else %}
+  <main class="{{ self.main_class() }}">{{ self.content() }}</main>
   {% endif %}
-  <main class="{% block main_class %}page{% endblock %}">
-    {% block content %}{% endblock %}
-  </main>
 </body>
 </html>

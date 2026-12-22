@@ -79,6 +79,7 @@ SECRETS = [
     "use AKIAIOSFODNN7EXAMPLE for uploads",
     "token ghp_" + "a1B2" * 9,
     "xoxb-1234567890-abcdefghij",
+    "sk_live_" + "Ab12" * 6,
     "cairn_pat_" + "Q" * 30,
     "api_key = 'abcd1234efgh5678ijkl'",
     "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.sig",
@@ -101,7 +102,22 @@ async def test_secrets_in_nodes_are_rejected(org: Org) -> None:
 
 async def test_high_entropy_strings_are_rejected(org: Org) -> None:
     body = "the signing value is 9fQ2xLmZ8pR4tW7yB1nC6vD3hJ5kG0sAeUq"
-    assert await outcome(org.w.add(org.writer, org.node, "Signing setup", body=body)) == "secret"
+    with pytest.raises(WriteError, match='"9fQ2xL…" \\(35 characters\\)') as refused:
+        await org.w.add(org.writer, org.node, "Signing setup", body=body)
+    assert refused.value.code == "secret"
+    urlsafe = "the webhook secret is nBpKXAE_6Yp_kTKPQPY_1ruHe7fuh0Og-AbvlnOd"
+    assert await outcome(org.w.add(org.writer, org.node, "Webhook setup", body=urlsafe)) == "secret"
+
+
+@pytest.mark.parametrize("name", [
+    "~/work/billing/scripts/backfill/2025/reindex-all/RUNBOOK.md",
+    "s3://acme-123456789012-us-east-1-data/vm_archive/2026-11-03/",
+    "DATABASE_URL=postgresql+psycopg2",
+    "CGConfigureDisplayMirrorOfDisplay",
+    "ConsumerData_Presence_Of_Children_in_HH",
+])
+async def test_paths_and_identifiers_are_not_secrets(org: Org, name: str) -> None:
+    assert await org.w.add(org.writer, org.node, "Where the loader lives", body=f"It is {name}, read at startup.")
 
 
 STRIPE = ("Stripe webhooks retry for up to 3 days, so handlers must be idempotent",
@@ -172,6 +188,11 @@ async def test_verify_bumps_verified_without_a_revision(org: Org) -> None:
     assert after.verified_at > before.verified_at and after.rev == before.rev == 1
     assert after.verified_by == org.admin.user_id != before.verified_by
     assert await outcome(w.write(org.reader, "verify", ref=ref)) == "read_only"
+    await asyncio.sleep(0.01)
+    await w.write(org.writer, "update", ref=ref, base_revision=1, entry=EntryFields(body="Prorated by the second."))
+    async with w.store.engine.connect() as conn:
+        updated = (await conn.execute(stmt)).one()
+    assert updated.verified_at > after.verified_at and updated.verified_by == org.writer.user_id
 
 
 async def test_archive_hides_entry_everywhere_and_unarchive_restores(org: Org) -> None:

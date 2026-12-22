@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from cairn.app.gitmirror import GitMirror
@@ -63,7 +63,7 @@ async def restored(tmp: Path, files: dict[str, str]) -> SqlStore:
 
 
 async def snapshot(engine: AsyncEngine) -> dict[str, list[str]]:
-    by = {"created_by", "updated_by", "verified_by", "archived_by"}  # implied: a local store has one user
+    by = {"created_by", "updated_by", "verified_by", "archived_by", "reviewed_by"}  # implied: one user locally
     async with engine.connect() as conn:
         out = {t.name: sorted(str([v for k, v in r._mapping.items() if k not in by]) for r in await conn.execute(
             select(t))) for t in (teams, projects, nodes, entries)}
@@ -76,6 +76,9 @@ async def snapshot(engine: AsyncEngine) -> dict[str, list[str]]:
 
 async def test_render_restore_round_trip(org: Org, tmp_path: Path) -> None:
     refs = await seed(org)
+    async with org.w.store.engine.begin() as conn:  # a reviewed entry comes back reviewed
+        await conn.execute(update(entries).where(entries.c.id == int(refs["a"].split(":e")[1])).values(
+            reviewed_at=entries.c.verified_at, reviewed_by=entries.c.verified_by))
     async with org.w.store.engine.connect() as conn:
         files = await mirror.render(conn)
     assert any(p.endswith("/_node.md") for p in files) and "cairn.json" in files
@@ -163,10 +166,11 @@ async def test_restore_stays_under_sqlites_default_variable_cap(tmp_path: Path) 
              "me/_team.md": mirror._doc(mirror.TEAM_KEYS, {"id": 1, "slug": "me", "name": "Personal"}),
              "me/personal/_project.md": mirror._doc(mirror.PROJECT_KEYS, {"id": 1, "slug": "personal", "name": "P"}),
              "me/personal/big/_node.md": mirror._doc(mirror.NODE_KEYS, {"id": 1, "slug": "big", "title": "Big",
-                                                                         **common})}
+                                                                         "binds": [], **common})}
     for i in range(1, 301):  # 12,000 distinct terms in one project
         files[f"me/personal/big/general-e{i}.md"] = mirror._doc(mirror.ENTRY_KEYS, {
-            "id": i, "type": "general", "title": f"Fact {i}", "verified_at": ts, **common},
+            "id": i, "type": "general", "title": f"Fact {i}", "verified_at": ts, "draft": False, "origin": "agent",
+            **common},
             " ".join(f"w{i}x{j}" for j in range(40)))
     url = sqlite_url(tmp_path)
     await asyncio.to_thread(migrate.upgrade, url)

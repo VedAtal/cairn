@@ -4,8 +4,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from ..core.access import NotFound
+from ..core.store import EVERYTHING
 from ..models import MapRequest, MapResponse
-from .base import federation, problem, render, user
+from ..routers.api import federation
+from .base import problem, render, user
 
 router = APIRouter(prefix="/ui")
 
@@ -21,6 +23,7 @@ async def graph_page(request: Request, project: str = "") -> Response:
     many = len(found.stores) > 1
     projects = {pr.ref: (f"{s.store} / " if many else "") + f"{pr.team} / {pr.name}"
                 for s in found.stores for pr in s.projects}
+    projects = {EVERYTHING: "Everything", **projects} if projects else projects
     project = project or next(iter(projects), "")
     if project and project not in projects:
         error = error or problem(NotFound())

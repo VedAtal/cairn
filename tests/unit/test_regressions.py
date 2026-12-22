@@ -121,6 +121,19 @@ async def test_get_answers_every_ref(org: Org) -> None:
     assert len(res.items) == 1
 
 
+async def test_get_leads_with_the_refs_the_cap_cut(org: Org) -> None:
+    from cairn.core.store import Federation
+
+    words = ["ledger", "invoice", "refund", "webhook", "payout", "dispute", "coupon", "tax", "receipt", "plan"]
+    refs: list[str] = []
+    for w in words:
+        refs.append(await org.w.add(org.writer, org.node, f"The {w} service keeps its own clock",
+                                    body=(f"{w} " * 300)[:1400], distinct_from=list(refs)))
+    lead = render.get(await Federation([org.w.store]).get(org.writer, GetRequest(refs=refs))).split("\n\n", 1)[0]
+    cut = lead.split("Call get again for: ", 1)[1].split(", ")
+    assert lead.startswith(f"{len(cut)} of {len(refs)} refs passed") and refs[-1] in cut and refs[0] not in cut
+
+
 async def test_admin_result_is_capped(world: World) -> None:
     for i in range(150):
         await world.admin(world.root, "create_user", email=f"user{i:03}@acme.dev", name=f"User {i}")

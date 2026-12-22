@@ -47,8 +47,8 @@ async def test_reader_gets_read_only(org: Org, op: str) -> None:
     assert await try_write(w, org.reader, writes(org, entry)[op]) == "read_only"
 
 
-LOCKED = {"entry": {"update", "archive"}, "node": {"add", "update", "archive", "create_node", "update_node"}}
-LOCKED["parent node"] = LOCKED["node"]
+# A flag covers its own page or entry: pages beneath a flagged one, and new ones added there, aren't injected.
+LOCKED = {"entry": {"update", "archive"}, "node": {"add", "update", "archive", "update_node"}, "parent node": set()}
 
 
 async def flag(org: Org, flagged: str) -> str:

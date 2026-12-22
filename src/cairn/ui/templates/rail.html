@@ -1,0 +1,16 @@
+<div class="tree">
+  {% if error %}<p class="error xs">{{ error }}</p>{% endif %}
+  {% for s in (found.stores if found else []) %}{% for pr in s.projects %}
+  <a class="th{% if here == pr.ref %} on{% endif %}" href="/ui/r/{{ pr.ref }}"><span>{{ pr.name }}</span>
+    <span class="fa" style="font-weight: 400">{{ s.store if found.stores|length > 1 else pr.team }}</span></a>
+  {% for n in pr.nodes recursive %}
+  <a class="ti{% if here == n.ref %} on{% endif %}" href="/ui/r/{{ n.ref }}" style="padding-left: {{ 8 + 18 * loop.depth0 }}px"
+     title="{{ n.summary }}"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="2"></rect><path d="M4 4.5h4M4 7.5h3"></path></svg><span class="tt">{{ n.title }}</span>
+    {%- if n.binds %}<span class="bd tag bound" title="Bound to {{ n.binds|join(', ') }}">repo</span>{% elif n.inject %}<span class="bd tag every" title="Every session gets this page">every session</span>{% endif %}</a>
+  {{ loop(n.children) }}
+  {% endfor %}
+  {% else %}<p class="xs fa" style="padding: 0 8px">No projects visible to you here.</p>
+  {% endfor %}{% endfor %}
+  {% if found %}<a class="ti fa" href="/ui/projects/new" style="margin-top: 6px">+ New project</a>{% endif %}
+</div>
+{% if found %}<span class="cnt" id="waiting" hx-swap-oob="true"{% if not waiting %} hidden{% endif %}>{{ waiting }}</span>{% endif %}

@@ -26,6 +26,7 @@ from cairn.models import (
     GetRequest,
     HitOut,
     InjectGroup,
+    InjectRequest,
     Item,
     MapRequest,
     MapResponse,
@@ -92,8 +93,8 @@ class World:
     async def map(self, p: Principal, **kw: Any) -> MapResponse:
         return await self.store.map(p, MapRequest(**kw))
 
-    async def inject(self, p: Principal) -> list[InjectGroup]:
-        return await self.store.inject(p)
+    async def inject(self, p: Principal, **kw: Any) -> list[InjectGroup]:
+        return await self.store.inject(p, InjectRequest(**kw))
 
 
 async def outcome(call: Awaitable[Any]) -> str:

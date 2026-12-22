@@ -16,11 +16,13 @@ FORMAT = 1
 # Local stores have one user, so the *_by columns are implied; git history stands in for revisions and the log.
 TEAM_KEYS = ("id", "slug", "name", "archived_at")
 PROJECT_KEYS = ("id", "slug", "name", "archived_at")
-NODE_KEYS = ("id", "slug", "title", "keywords", "rev", "inject", "created_at", "updated_at", "archived_at",
+NODE_KEYS = ("id", "slug", "title", "keywords", "rev", "inject", "binds", "created_at", "updated_at", "archived_at",
              "archive_reason", "links")
-ENTRY_KEYS = ("id", "type", "title", "keywords", "rev", "inject", "created_at", "updated_at", "verified_at",
-              "archived_at", "archive_reason", "links")
-_TIMES = {"created_at", "updated_at", "verified_at", "archived_at"}
+ENTRY_KEYS = ("id", "type", "title", "keywords", "rev", "inject", "meta", "draft", "created_at",
+              "updated_at", "verified_at", "reviewed_at", "archived_at", "archive_reason", "links")
+# Keys added after the first mirrors were written; their files restore with these values.
+_ADDED: dict[str, Any] = {"binds": [], "meta": None, "draft": False}
+_TIMES = {"created_at", "updated_at", "verified_at", "reviewed_at", "archived_at"}
 _FILES = {"_team.md": "team", "_project.md": "project", "_node.md": "node"}
 # Set once a store has written (or been restored from) the mirror; a store without it must not replace one.
 CLAIM = "git_mirror"
@@ -33,6 +35,11 @@ def _doc(keys: tuple[str, ...], row: dict[str, Any], body: str = "") -> str:
 
     head = "".join(f"{k}: {json.dumps(value(k), ensure_ascii=False)}\n" for k in keys)
     return f"---\n{head}---\n{body}\n"
+
+
+def _value(fields: dict[str, Any], key: str) -> Any:
+    value = fields.get(key)
+    return _ADDED[key] if value is None and key in _ADDED else value
 
 
 def parse(doc: str) -> tuple[dict[str, Any], str]:
@@ -97,21 +104,24 @@ async def restore(conn: AsyncConnection, files: dict[str, str], user_id: int) ->
         an = {"an_head": analyzed_text(f["title"], *f["keywords"]),
               "an_desc": analyzed_text(summary, path.replace("/", " "))}
         await conn.execute(nodes.insert().values(
-            **{k: f[k] for k in NODE_KEYS[:-1]}, **an, summary=summary, path=path, depth=len(parts) - 3,
+            **{k: _value(f, k) for k in NODE_KEYS[:-1]}, **an, summary=summary, path=path, depth=len(parts) - 3,
             project_id=pid, parent_id=node_id.get((pid, "/".join(parts[2:-2]))), created_by=user_id,
             updated_by=user_id, archived_by=user_id if f["archived_at"] else None, is_searchable=True))
         node_id[(pid, path)], owner_project[("n", f["id"])] = f["id"], pid
         await _fts(conn, "nodes", f["id"], an)
     for parts, f, body in docs.get("entry", []):
         pid = project_id[tuple(parts[:2])]
+        if "reviewed_at" not in f:  # written before review existed: reviewed, as the migration marked them
+            f["reviewed_at"] = f["verified_at"]
         an = {"an_head": analyzed_text(f["title"], *f["keywords"]), "an_body": analyzed_text(body)}
         await conn.execute(entries.insert().values(
-            **{k: f[k] for k in ENTRY_KEYS[:-1]}, **an, body=body, project_id=pid,
+            **{k: _value(f, k) for k in ENTRY_KEYS[:-1]}, **an, body=body, project_id=pid,
             node_id=node_id[(pid, "/".join(parts[2:-1]))], created_by=user_id, updated_by=user_id,
-            verified_by=user_id, archived_by=user_id if f["archived_at"] else None, is_searchable=True))
+            verified_by=user_id, archived_by=user_id if f["archived_at"] else None,
+            reviewed_by=user_id if f["reviewed_at"] else None, is_searchable=True))
         await conn.execute(entry_revisions.insert().values(
             entry_id=f["id"], rev=f["rev"], type=f["type"], title=f["title"], body=body, keywords=f["keywords"],
-            by=user_id, at=f["updated_at"]))
+            meta=f.get("meta"), by=user_id, at=f["updated_at"]))
         owner_project[("e", f["id"])] = pid
         await _fts(conn, "entries", f["id"], an)
     for kind in ("node", "entry"):

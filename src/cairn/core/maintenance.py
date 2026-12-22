@@ -10,6 +10,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from ..db.schema import audit_log, change_log, credentials, meta, write_ops
+from .sessions import expire_status
 from .write import now
 
 EVERY, TICK = timedelta(hours=1), 300.0
@@ -36,12 +37,13 @@ async def prune(conn: AsyncConnection) -> None:
     await conn.execute(delete(audit_log).where(audit_log.c.at < t - LOG_RETENTION))
 
 
-async def run(engine: AsyncEngine) -> None:
+async def run(engine: AsyncEngine, status_ttl: timedelta) -> None:
     while True:
         try:
             async with engine.begin() as conn:
                 if await claim(conn):
                     await prune(conn)
+                    await expire_status(conn, status_ttl)
         except Exception as exc:  # noqa: BLE001 - retried next tick
             log.warning("maintenance failed", error=str(exc)[:300])
         await asyncio.sleep(TICK)

@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% import "pages_macros.html" as m %}
+{% block title %}Review · Cairn{% endblock %}
+{% block main_class %}content{% endblock %}
+{% block content %}
+{% set q = "store=" ~ (store|urlencode) %}
+<div id="review" class="stack" style="gap: 22px">
+<div class="row" style="justify-content: space-between; align-items: flex-end">
+  <div class="stack" style="gap: 6px">
+    <h1 class="h1">Review</h1>
+    <p class="lede">Every agent write belongs to its session's changeset. Mark a changeset reviewed, or revert all of it in one step.</p>
+  </div>
+  <div class="row">
+    {% include "admin_stores.html" %}
+    <div class="seg" role="group" aria-label="Show">
+      <a class="{{ 'on' if show != 'all' }}" href="?{{ q }}">Unreviewed {{ waiting }}</a>
+      <a class="{{ 'on' if show == 'all' }}" href="?{{ q }}&amp;show=all">All</a>
+    </div>
+  </div>
+</div>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<div id="review-msg"></div>
+
+{% if sets %}
+<div class="cols">
+  <div style="flex: 1 1 320px; max-width: 400px; display: flex; flex-direction: column; gap: 2px; min-width: 0">
+    <div class="xs mu row" style="padding: 0 4px 4px"><span><span class="kbd">j</span> <span class="kbd">k</span> move</span>
+      <span><span class="kbd">a</span> mark reviewed</span><span><span class="kbd">x</span> revert</span></div>
+    {% set last = namespace(day="") %}
+    {% for cs in sets %}
+    {% if day(cs.last) != last.day %}{% set last.day = day(cs.last) %}<div class="xs fa day">{{ last.day }}</div>{% endif %}
+    <a class="csb{% if cs is sameas cur %} sel{% endif %}{% if not cs.unreviewed %} done{% endif %}"
+       href="?{{ q }}&amp;show={{ show }}&amp;s={{ key(cs)|urlencode }}"
+       {% if cs is sameas next %}data-key="j"{% elif cs is sameas prev %}data-key="k"{% endif %}
+       {% if cs is sameas cur %}aria-current="true"{% endif %}>
+      <span class="row" style="gap: 8px; flex-wrap: nowrap"><span style="font-weight: 650; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+        {{- "Session " ~ cs.session[:12] if cs.session else cs.by ~ "'s changes, no session" }}</span>
+        <span class="xs fa">{{ cs.last[11:16] }}</span></span>
+      <span class="xs mu row" style="gap: 8px">
+        <span class="chip">Main session{% if cs.agents %} + {{ cs.agents|length }} subagent{{ "s" if cs.agents|length != 1 }}{% endif %}</span>
+        <span>{{ cs.by }}</span><span>{{ cs.changes|length }} change{{ "s" if cs.changes|length != 1 }}</span>
+        <span style="margin-left: auto; font-weight: 650; color: {{ 'var(--och)' if cs.unreviewed else 'var(--ok)' }}">
+          {{- "%d unreviewed"|format(cs.unreviewed) if cs.unreviewed else "Reviewed" }}</span>
+      </span>
+    </a>
+    {% endfor %}
+  </div>
+
+  <section class="pane" style="flex: 999 1 520px; min-width: 0; padding: 20px 22px; display: flex; flex-direction: column; gap: 18px" aria-label="Changeset">
+    <div class="row" style="justify-content: space-between; align-items: flex-start">
+      <div class="stack" style="gap: 5px; min-width: 0">
+        <div class="row" style="gap: 8px"><span class="chip">Main session{% if cur.agents %} and subagents{% endif %}</span>
+          {% if cur.session %}<span class="ref">session {{ cur.session }}</span>{% endif %}</div>
+        <h2 class="h2" style="font-size: 20px">{{ "Session " ~ cur.session[:12] if cur.session else cur.by ~ "'s changes" }}</h2>
+        <div class="sm mu">By {{ cur.by }}, {{ cur.first[:16] }} to {{ cur.last[11:16] }}{% if cur.agents %}; subagents {{ cur.agents|join(", ") }}{% endif %}</div>
+      </div>
+      {% if cur.session %}
+      <div class="row">
+        <form method="post" action="/ui/review/review?{{ q }}&amp;show={{ show }}" hx-post="/ui/review/review?{{ q }}&amp;show={{ show }}"
+              hx-target="#review" hx-select="#review" hx-select-oob="#waiting" hx-swap="outerHTML">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="session" value="{{ cur.session }}">
+          <button class="btn pri" type="submit" data-key="a">Mark reviewed <span class="kbd">a</span></button></form>
+        <form method="post" action="/ui/review/revert?{{ q }}&amp;show={{ show }}" hx-post="/ui/review/revert?{{ q }}&amp;show={{ show }}"
+              hx-target="#review" hx-select="#review" hx-select-oob="#waiting" hx-swap="outerHTML"
+              hx-confirm="Revert every change this session made? Changes something later touched are left alone.">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="session" value="{{ cur.session }}">
+          <button class="btn warn" type="submit" data-key="x">Revert changeset <span class="kbd">x</span></button></form>
+      </div>
+      {% endif %}
+    </div>
+
+    {% if notice and notice.error %}<div class="banner error">{{ notice.error }}</div>
+    {% elif notice and "reviewed" in notice.result %}{% set n = notice.result.reviewed %}
+    <div class="banner ok">Marked {{ n }} entr{{ "y" if n == 1 else "ies" }} reviewed.</div>
+    {% elif notice %}
+    <div class="banner {{ 'error' if notice.result.conflicts else 'ok' }}">
+      {% set n = notice.result.reverted|length %}Reverted {{ n }} change{{ "s" if n != 1 }}{% if n %}:
+      {% for r in notice.result.reverted %}<a href="/ui/r/{{ r }}">{{ r }}</a>{{ ", " if not loop.last }}{% endfor %}{% endif %}.
+      The reverts are a changeset of their own.
+      {% if notice.result.conflicts %}<div>Left alone, since something later touched them:
+        {% for r in notice.result.conflicts %}<a href="/ui/r/{{ r }}">{{ r }}</a>{{ ", " if not loop.last }}{% endfor %}.</div>{% endif %}
+    </div>
+    {% endif %}
+    {% if not cur.session %}<p class="sm mu" style="margin: 0">These changes came without a session id (no hooks), so
+      they are grouped by person and hour and can't be reviewed or reverted as one.</p>{% endif %}
+
+    <div class="stack" style="gap: 16px">
+      {% for d in details %}{% set c = d.change %}
+      <article class="change">
+        <div class="row" style="gap: 10px; align-items: baseline">
+          <span class="ty {{ d.item.type if d.item else '' }}">{{ d.label }}{% if d.item %} {{ d.item.type|replace("_", " ") }}{% endif %}</span>
+          <a href="/ui/r/{{ c.ref }}" style="font-weight: 600; flex: 1; min-width: 240px; color: var(--ink)">{{ c.summary }}</a>
+          <span class="ref">{{ c.ref }}</span>
+        </div>
+        {% if d.lines %}
+        <div class="lines">{% for sign, text in d.lines %}<div class="dline"{% if sign == '+' %} style="background: var(--add-sf)"{% elif sign == '-' %} style="background: var(--del-sf)"{% endif %}><span class="sg">{{ sign }}</span><span>{{ text }}</span></div>{% endfor %}</div>
+        {% endif %}
+        <div class="xs fa row" style="gap: 14px"><span>{{ c.at }}</span>
+          {% if c.agent %}<span class="chip">Subagent {{ c.agent[:12] }}</span>{% endif %}
+          {% if d.item and d.item.path %}<span>on {{ d.item.path }}</span>{% endif %}{{ m.pv(d.pv, d.state) }}
+          {%- if d.item and d.item.provenance == "draft" %}<button class="done-btn" hx-post="/ui/r/{{ d.item.ref }}/promote"
+            hx-target="#review-msg" title="Take it out of drafts, so search and sessions see it">Promote</button>{% endif %}</div>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% elif not error %}
+<p class="empty">{{ "Nothing waits for review." if show != "all" else "No changes yet." }}
+  {% if show != "all" %}<a href="?{{ q }}&amp;show=all">Show all changesets</a>{% endif %}</p>
+{% endif %}
+</div>
+{% endblock %}

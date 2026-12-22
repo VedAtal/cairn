@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import re
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -17,13 +18,27 @@ from ..core.access import AccessError, NotFound, Principal
 from ..core.refs import RefError
 from ..core.store import Federation, RemoteError, StoreUnavailable
 from ..core.write import WriteError
+from ..models import GetRequest, Item, MapNode, MapRequest
+from .prose import REF, highlight, markdown
 
 HERE = Path(__file__).parent
 # Content hash in asset URLs, so browsers refetch after an upgrade instead of running stale JS and CSS.
 ASSETS = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((HERE / "static").iterdir()))).hexdigest()[:12]
 templates = Jinja2Templates(directory=HERE / "templates")
 router = APIRouter(prefix="/ui")
-_REF = re.compile(r"\b([a-z][a-z0-9-]{0,31}:[enp]\d+)\b")
+OPS = {"add": "Added", "update": "Updated", "archive": "Archived", "unarchive": "Unarchived", "verify": "Verified",
+       "promote": "Promoted", "move": "Moved", "create_node": "Created page", "update_node": "Updated page",
+       "expire": "Expired", "flag": "Flagged", "unflag": "Unflagged", "bind": "Bound", "unbind": "Unbound"}
+_PV = {"reviewed": ("r", "Reviewed"), "unreviewed": ("n", "Unreviewed"), "draft": ("n", "Draft")}
+
+
+# What a finished action says; a key in the redirect picks one, so a link can't put words on the page.
+FLASH = {"verified": "Marked still true today.", "saved": "Saved.", "added": "Added.", "created": "Created.",
+         "archived": "Archived: it's out of search and sessions until you unarchive it.", "unarchived": "Unarchived.",
+         "moved": "Moved.", "flagged": "Every session now gets this.", "unflagged": "Sessions no longer all get this.",
+         "bound": "Bound: sessions in that repo now get this page's briefing.", "unbound": "Unbound from that repo.",
+         "status": "Status updated.", "promoted": "Promoted: it is out of drafts, so search and sessions see it.",
+         "purged": "Purged for good."}
 
 
 class LoginRequired(Exception):
@@ -35,11 +50,19 @@ class StalePage(Exception):
 
 
 def linkrefs(text: str) -> Markup:
-    html = _REF.sub(lambda m: f'<a href="/ui/r/{m.group(1)}">{m.group(1)}</a>', str(escape(text)))
+    html = REF.sub(lambda m: f'<a href="/ui/r/{m.group(1)}">{m.group(1)}</a>', str(escape(text)))
     return Markup(html.replace("\n", "<br>"))
 
 
-templates.env.filters["linkrefs"] = linkrefs
+def age(day: str | None) -> int:
+    try:
+        # Stored dates are UTC: compare with UTC's today, so a check made this evening isn't a day in the future.
+        return max(0, (datetime.now(UTC).date() - date.fromisoformat(str(day)[:10])).days)
+    except ValueError:
+        return 0
+
+
+templates.env.filters |= {"linkrefs": linkrefs, "markdown": markdown, "highlight": highlight, "age": age}
 
 
 def cookie_name(request: Request) -> str:
@@ -75,15 +98,33 @@ async def form(request: Request) -> dict[str, str]:
     return dict(request.state.form)
 
 
-def federation(request: Request) -> Federation:
-    fed: Federation = request.app.state.federation
-    return fed
+def walk(nodes: list[MapNode]) -> Iterator[MapNode]:
+    for n in nodes:
+        yield n
+        yield from walk(n.children)
+
+
+async def all_pages(fed: Federation, p: Principal) -> list[MapNode]:
+    found = await fed.map(p, MapRequest(depth=8))
+    return [n for s in found.stores for pr in s.projects for n in walk(pr.nodes)]
+
+
+async def items(fed: Federation, p: Principal, refs: list[str]) -> dict[str, Item]:
+    refs, out = list(dict.fromkeys(refs)), dict[str, Item]()
+    for i in range(0, len(refs), 20):
+        out |= {it.ref: it for it in (await fed.get(p, GetRequest(refs=refs[i:i + 20]))).items if it.status == "ok"}
+    return out
+
+
+def mark(provenance: str | None) -> tuple[str, str]:
+    return _PV.get(provenance or "", ("", ""))
 
 
 def render(request: Request, template: str, status: int = 200, **ctx: Any) -> HTMLResponse:
     state = request.app.state
     ctx |= {"assets": ASSETS, "local": state.settings.mode == "local", "path": request.url.path,
-            "stores": [s.alias for s in state.federation.stores], "csrf": getattr(request.state, "csrf", "")}
+            "stores": [s.alias for s in state.federation.stores], "csrf": getattr(request.state, "csrf", ""),
+            "flash": FLASH.get(request.query_params.get("done", ""))}
     if principal := getattr(request.state, "principal", None):
         ctx |= {"me": principal}
     return templates.TemplateResponse(request, template, ctx, status_code=status)
@@ -161,6 +202,13 @@ async def set_password_submit(request: Request) -> Response:
     except (WriteError, AccessError) as exc:
         return render(request, "set_password.html", 400, token=fields.get("token", ""), error=str(exc))
     return RedirectResponse("/ui/login?next=/ui", status_code=303)
+
+
+def done(request: Request, key: str, to: str | None = None) -> Response:
+    here = urlsplit(request.headers.get("hx-current-url", ""))
+    path = to or (here.path if here.path.startswith("/ui") else "/ui")
+    kept = [(k, v[-1]) for k, v in parse_qs(here.query).items() if k != "done"] if not to else []
+    return Response(status_code=204, headers={"HX-Redirect": f"{path}?{urlencode([*kept, ('done', key)])}"})
 
 
 def stale_page(request: Request) -> Response:

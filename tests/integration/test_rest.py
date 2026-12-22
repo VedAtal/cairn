@@ -91,12 +91,12 @@ def test_inject(world: World) -> None:
     bob, alice = Api(world.bob), Api(world.alice)
     node = bob.node(world.billing, "currency", "Currency handling", "Money types and currency conversion.")
     ref = bob.add(node, "Amounts are integer minor units, never floats",
-                  "Store cents as BIGINT with an ISO 4217 code beside them; JPY has no minor unit.", type_="practice")
+                  "Store cents as BIGINT with an ISO 4217 code beside them; JPY has no minor unit.", type_="rule")
     assert ref not in bob.post("/inject", {})["text"]
     alice.admin("flag", ref=ref)
     text = bob.post("/inject", {})["text"]
     assert text.startswith(HEADER)
-    assert f"practice {ref} (" in text and f"## {world.alias} · platform" in text
+    assert f"rule {ref} (" in text and f"## {world.alias} · platform" in text
     assert len(bob.post("/inject", {"budget": 500})["text"].encode()) <= 500
     alice.admin("unflag", ref=ref)
     assert ref not in bob.post("/inject", {})["text"]
@@ -118,3 +118,18 @@ def test_inject_stays_within_budget(world: World) -> None:
     ):
         alice.admin("flag", ref=eve.add(node, title, body))
     assert len(eve.post("/inject", {"budget": 600})["text"].encode()) <= 600
+
+
+def test_hosted_files_live_in_the_bucket_and_go_with_a_purge(world: World) -> None:
+    bob = Api(world.bob)
+    node = bob.node(world.billing, "rest_files", "Disputes", "Chargeback exports.")
+    data = b"account,status\nacct_17,chargeback\n"
+    up = bob.http.post("/files", params={"page": node, "name": "disputes.csv"}, content=data)
+    assert up.status_code == 200, up.text
+    ref = up.json()["ref"]
+    assert ref in [g["ref"] for g in bob.post("/search", {"pattern": "acct_17"})["grep"]]
+    got = bob.http.get(f"/files/{ref}")
+    assert got.content == data and got.headers["content-disposition"].startswith("attachment")
+    assert Api(world.carol).http.get(f"/files/{ref}").status_code == 404  # not a billing reader
+    Api(world.alice).admin("purge_entry", ref=ref)
+    assert bob.http.get(f"/files/{ref}").status_code == 404

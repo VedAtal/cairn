@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from ..db.schema import nodes, project_members, projects, team_members, teams
+from ..db.schema import project_members, projects, team_members, teams
 
 
 class AccessError(Exception):
@@ -88,12 +88,3 @@ async def scope_for(conn: AsyncConnection, principal: Principal) -> Scope:
             if role == "write" and not principal.read_only:
                 scope.writable.add(pid)
     return scope
-
-
-async def inject_locked(conn: AsyncConnection, node_path: str, project_id: int) -> bool:
-    parts = node_path.split("/")
-    ancestors = ["/".join(parts[: i + 1]) for i in range(len(parts))]
-    flagged = await conn.execute(
-        select(nodes.c.id).where(nodes.c.project_id == project_id, nodes.c.path.in_(ancestors), nodes.c.inject)
-    )
-    return flagged.first() is not None

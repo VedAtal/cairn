@@ -4,14 +4,14 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/venv PATH="/
 WORKDIR /app
 
 COPY pyproject.toml uv.lock* README.md LICENSE ./
-RUN uv sync --no-install-project --no-dev
+RUN uv sync --no-install-project --no-dev --extra s3
 
 COPY src ./src
-RUN uv sync --no-dev
+RUN uv sync --no-dev --extra s3
 
 FROM base AS test
 RUN apt-get update -q && apt-get install -y -q --no-install-recommends git && rm -rf /var/lib/apt/lists/*
-RUN uv sync
+RUN uv sync --extra s3
 COPY tests ./tests
 CMD ["pytest", "-q"]
 

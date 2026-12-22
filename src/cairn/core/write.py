@@ -13,13 +13,19 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ..db.schema import change_log, entries, entry_revisions, links, nodes, term_df, users, vocab
-from ..models import ENTRY_TYPES, Duplicate, EntryFields, NodeFields
-from .access import AccessError, NotFound, Scope, inject_locked
+from ..models import ENTRY_TYPES, FACT_TYPES, Duplicate, EntryFields, NodeFields
+from .access import AccessError, NotFound, Scope
 from .analyzer import analyze, analyzed_text, is_opaque
-from .search import candidates, doc_frequencies, token_concepts
+from .search import candidates, doc_frequencies, safe_regex, token_concepts
 
 MAX_TITLE, MAX_BODY, MAX_KEYWORDS, MAX_SUMMARY, MAX_NODE_KEYWORDS, MAX_DEPTH = 160, 1500, 8, 400, 12, 8
 MAX_LINKS, MAX_REASON = 10, 200
+# Body limits by type; a note's is MAX_BODY. Each type's error says what the limit is for.
+BODY_LIMITS = {"rule": (400, "a rule is one imperative; link a note for the why"),
+               "section": (20_000, "split it into more sections"),
+               "status": (400, "a status item is one line, with at most a short note"),
+               "artifact": (500_000, "attach a smaller text")}
+MAX_ACTIONS, MAX_ACTION = 8, 200
 type Links = tuple[list[tuple[str, int, str]], list[tuple[str, int]]] | None
 DUP_THRESHOLD = 0.6
 WRITE_QUOTA = 500  # changes per user per hour on a hosted store
@@ -30,9 +36,12 @@ _SECRETS = {
     "AWS access key": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     "GitHub token": re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}"),
     "Slack token": re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    "Stripe key": re.compile(r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}"),
     "Cairn API key": re.compile(r"\bcairn_pat_[A-Za-z0-9_-]{20,}"),
+    "OpenAI or Anthropic key": re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"),
+    # Not \b before the name: OPENAI_API_KEY has a word character there.
     "API key assignment": re.compile(
-        r"(?i)\b(?:api[_-]?key|secret|password|passwd|token)\b\s*[:=]\s*['\"]?[A-Za-z0-9/+_\-]{16,}"
+        r"(?i)(?<![a-z])(?:api[_-]?key|secret|password|passwd|token)\b\s*[:=]\s*['\"]?[A-Za-z0-9/+_\-]{16,}"
     ),
     "bearer token": re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}"),
 }
@@ -67,39 +76,94 @@ def _keywords(values: list[str], limit: int) -> list[str]:
 # Three variables per term: one upsert must stay under SQLite's default cap of 32766.
 DF_CHUNK = 5000
 _RANDOMISH = re.compile(r"[A-Za-z0-9+/=_-]{32,}")
+_SEPARATORS = re.compile(r"[/+=_-]+")
+_PIECES = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_VOWELED = re.compile(r"(?i)[a-z]*[aeiouy][a-z]*")
 
 
 def _entropy(value: str) -> float:
     return -sum(n / len(value) * math.log2(n / len(value)) for n in Counter(value).values())
 
 
+def _readable(segment: str) -> bool:
+    pieces = _PIECES.findall(segment)
+    words = all(p.isdigit() or (p.isupper() and len(p) <= 4) or (len(p) > 1 and _VOWELED.fullmatch(p)) for p in pieces)
+    # Keys switch case and digits far more often than names do.
+    return words and len(pieces) <= max(len(segment), 8) / 4
+
+
+# Paths and identifiers split into readable words; keys don't.
+def _wordlike(token: str) -> bool:
+    bad = [s for s in _SEPARATORS.split(token) if len(s) >= 3 and not _readable(s)]
+    return all(len(s) < 8 for s in bad) and sum(map(len, bad)) <= len(token) / 5
+
+
 def _check_secrets(*texts: str) -> None:
     for value in texts:
-        if any(_entropy(m) >= 4.0 for m in _RANDOMISH.findall(value)):
-            raise WriteError("refused: contains a long random-looking token (a key or secret?). "
-                             "Never store credentials.", "secret")
-        for name, pattern in _SECRETS.items():
-            if pattern.search(value):
-                raise WriteError(f"refused: looks like it contains a secret ({name}). Never store credentials.",
-                                 "secret")
+        for m in _RANDOMISH.findall(value):
+            if _entropy(m) >= 4.0 and not _wordlike(m):
+                raise WriteError(f'refused: "{m[:6]}…" ({len(m)} characters) looks like a random token (a key or '
+                                 "secret?). Never store credentials; if it isn't one, reword it.", "secret")
+        _check_patterns(value)
 
 
-def validate_entry(fields: EntryFields, current: dict[str, Any] | None = None) -> dict[str, Any]:
+def _check_patterns(value: str) -> None:
+    for name, pattern in _SECRETS.items():
+        if pattern.search(value):
+            raise WriteError(f"refused: looks like it contains a secret ({name}). Never store credentials.", "secret")
+
+
+def validate_entry(fields: EntryFields, current: dict[str, Any] | None = None,
+                   extra: dict[str, Any] | None = None) -> dict[str, Any]:
     merged = dict(current or {}) | {k: v for k, v in fields.model_dump().items() if v is not None}
     title, body = clean(merged.get("title") or ""), clean(merged.get("body") or "")
-    if merged.get("type") not in ENTRY_TYPES:
+    kind = merged.get("type")
+    if kind not in ENTRY_TYPES:
         raise WriteError(f"type must be one of {', '.join(ENTRY_TYPES)}")
     if not title:
         raise WriteError("title is required: one line stating the fact")
+    limit, why = BODY_LIMITS.get(kind, (MAX_BODY, "one fact per entry, in one to three sentences"))
     # A body written under an earlier, larger limit stays editable until it is rewritten.
-    if len(title) > MAX_TITLE or (fields.body is not None and len(body) > MAX_BODY):
-        raise WriteError(f"title must be ≤ {MAX_TITLE} characters and body ≤ {MAX_BODY}: one fact per entry, in one "
-                         "to three sentences")
+    if len(title) > MAX_TITLE or (fields.body is not None and len(body) > limit):
+        raise WriteError(f"title must be ≤ {MAX_TITLE} characters and body ≤ {limit:,}: {why}")
     keywords = _keywords(merged.get("keywords") or [], MAX_KEYWORDS)
     title_words = set(analyze(title))
     keywords = [k for k in keywords if not set(analyze(k)) <= title_words]
-    _check_secrets(title, body, *keywords)
-    return {"type": merged["type"], "title": title, "body": body, "keywords": keywords}
+    # An artifact's text is data (ids, hashes), so only credential patterns are refused there.
+    _check_secrets(title, *keywords, *([] if kind == "artifact" else [body]))
+    if kind == "artifact":
+        _check_patterns(body)
+    return {"type": kind, "title": title, "body": body, "keywords": keywords,
+            "meta": _meta(kind, fields, (current or {}).get("meta"), extra)}
+
+
+def _meta(kind: str, fields: EntryFields, current: dict[str, Any] | None, extra: dict[str, Any] | None
+          ) -> dict[str, Any] | None:
+    if fields.state is not None and kind != "status":
+        raise WriteError("state is for status items (type status)")
+    if (fields.audience is not None or fields.actions is not None) and kind != "rule":
+        raise WriteError("audience and actions are for rules (type rule)")
+    old = dict(current or {} if extra is None else extra)  # given meta replaces the stored one, so reverts are exact
+    if kind == "rule":
+        actions = fields.actions if fields.actions is not None else old.get("actions", [])
+        for action in actions:
+            if len(action) > MAX_ACTION:
+                raise WriteError(f"an action pattern is at most {MAX_ACTION} characters")
+            try:
+                safe_regex(action)  # every Bash command of every session in reach runs it
+            except ValueError as exc:
+                raise WriteError(f"action: {exc}") from exc
+        audience = fields.audience or old.get("audience") or "all"
+        return {"audience": audience, "actions": actions[:MAX_ACTIONS]} if audience != "all" or actions else None
+    if kind == "status":
+        return {"state": fields.state or old.get("state") or "now"}
+    if kind in ("section", "artifact"):
+        return old or None
+    return None
+
+
+def slugify(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:48]
 
 
 def validate_node(fields: NodeFields, current: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -147,9 +211,10 @@ async def _fts(conn: AsyncConnection, table: str, row_id: int, cols: dict[str, s
                            {"id": row_id, **cols})
 
 
-async def _log(conn: AsyncConnection, project_id: int, ref: str, op: str, user: int, summary: str) -> None:
+async def _log(conn: AsyncConnection, project_id: int, ref: str, op: str, user: int, summary: str,
+               session: str | None = None) -> None:
     await conn.execute(change_log.insert().values(project_id=project_id, ref=ref, op=op, by=user, at=now(),
-                                                  summary=summary[:200]))
+                                                  summary=summary[:200], session=session))
 
 
 async def lock_writer(conn: AsyncConnection, user_id: int) -> None:
@@ -182,17 +247,19 @@ async def get_entry(conn: AsyncConnection, scope: Scope, entry_id: int, lock: bo
 
 
 async def _guard(conn: AsyncConnection, scope: Scope, node: Row[Any], entry: Row[Any] | None = None,
-                 subtree: bool = False) -> None:
+                 subtree: bool = False, briefed: bool = False) -> None:
     scope.require_write(node.project_id)
     if scope.is_team_admin(scope.project_team[node.project_id]):
         return
-    locked = (entry is not None and entry.inject) or await inject_locked(conn, node.path, node.project_id)
+    briefed = briefed or subtree or (entry is not None and entry.type == "rule")
+    locked = (entry is not None and entry.inject) or node.inject or (briefed and bool(node.binds))
     if not locked and subtree:
         below = nodes.c.path.startswith(f"{node.path}/", autoescape=True)  # autoescape: "_" is a LIKE wildcard
-        flagged_node = select(nodes.c.id).where(nodes.c.project_id == node.project_id, nodes.c.inject, below)
+        kids = await conn.execute(select(nodes.c.inject, nodes.c.binds).where(
+            nodes.c.project_id == node.project_id, below))
         sub = select(nodes.c.id).where(nodes.c.project_id == node.project_id, (nodes.c.path == node.path) | below)
-        flagged_entry = select(entries.c.id).where(entries.c.node_id.in_(sub), entries.c.inject)
-        locked = (await conn.execute(flagged_node.union(flagged_entry).limit(1))).first() is not None
+        flagged_entry = select(entries.c.id).where(entries.c.node_id.in_(sub), entries.c.inject).limit(1)
+        locked = any(k.inject or k.binds for k in kids) or (await conn.execute(flagged_entry)).first() is not None
     if locked:
         raise AccessError("this content is injected into every session, so only admins can change it", "inject_locked")
 
@@ -207,7 +274,7 @@ async def _dedup(conn: AsyncConnection, scope: Scope, fields: dict[str, Any], ex
     pids = sorted(scope.readable)
     df = await doc_frequencies(conn, set(head), pids)
     rare = sorted(set(head), key=lambda t: (df.get(t, 0), t))[:12]
-    ids = await candidates(conn, token_concepts(rare), pids, exclude=exclude, limit=20)
+    ids = await candidates(conn, token_concepts(rare), pids, exclude=exclude, limit=20, drafts=None)
     if not ids:
         return
     new_head, new_body = set(head), set(analyze(fields["body"]))
@@ -239,47 +306,67 @@ def _trigrams(value: str) -> set[str]:
     return {value[i : i + 3] for i in range(len(value) - 2)}
 
 
+def position(meta: dict[str, Any] | None, entry_id: int) -> float:
+    return float((meta or {}).get("position", entry_id))
+
+
+async def section_positions(conn: AsyncConnection, node_id: int) -> list[tuple[int, float]]:
+    rows = await conn.execute(select(entries.c.id, entries.c.meta).where(
+        entries.c.node_id == node_id, entries.c.type == "section", entries.c.is_searchable))
+    return sorted(((r.id, position(r.meta, r.id)) for r in rows), key=lambda p: (p[1], p[0]))
+
+
 async def add_entry(conn: AsyncConnection, scope: Scope, node_id: int, fields: EntryFields,
-                    distinct_from: list[int], new_links: Links = None) -> int:
+                    distinct_from: list[int], new_links: Links = None, *, extra: dict[str, Any] | None = None,
+                    session: str | None = None) -> int:
     node = await get_node(conn, scope, node_id, lock=True)
-    await _guard(conn, scope, node)
+    values = validate_entry(fields, extra=extra)
+    await _guard(conn, scope, node, briefed=values["type"] == "rule")
     _live(node)
-    values = validate_entry(fields)
-    await _dedup(conn, scope, values, distinct_from)
+    if values["type"] == "section" and "position" not in (values["meta"] or {}):  # a new section goes last
+        order = await section_positions(conn, node.id)
+        values["meta"] = {**(values["meta"] or {}), "position": order[-1][1] + 1 if order else 1.0}
+    if values["type"] in FACT_TYPES:
+        await _dedup(conn, scope, values, distinct_from)
     user, ts = scope.principal.user_id, now()
     an = {"an_head": analyzed_text(values["title"], *values["keywords"]), "an_body": analyzed_text(values["body"])}
     entry_id = (await conn.execute(entries.insert().values(
         node_id=node.id, project_id=node.project_id, **values, **an, rev=1, inject=False, is_searchable=True,
-        created_at=ts, created_by=user, updated_at=ts, updated_by=user, verified_at=ts, verified_by=user,
+        draft=False, created_at=ts, created_by=user, updated_at=ts, updated_by=user, verified_at=ts,
+        verified_by=user, reviewed_at=None, reviewed_by=None,
     ).returning(entries.c.id))).scalar_one()
     await conn.execute(entry_revisions.insert().values(entry_id=entry_id, rev=1, by=user, at=ts, **values))
     await _fts(conn, "entries", entry_id, an)
     await _apply_df(conn, node.project_id, _delta(_entry_tokens(an), +1))
     await set_links(conn, scope, "e", int(entry_id), node.project_id, new_links)
-    await _log(conn, node.project_id, f"e{entry_id}", "add", user, values["title"])
+    await _log(conn, node.project_id, f"e{entry_id}", "add", user, values["title"], session)
     return int(entry_id)
 
 
 async def update_entry(conn: AsyncConnection, scope: Scope, entry_id: int, base_revision: int | None,
-                       fields: EntryFields, distinct_from: list[int], new_links: Links = None) -> int:
+                       fields: EntryFields, distinct_from: list[int], new_links: Links = None,
+                       extra: dict[str, Any] | None = None) -> int:
     entry, node = await get_entry(conn, scope, entry_id, lock=True)
-    await _guard(conn, scope, node, entry)
+    await _guard(conn, scope, node, entry, briefed=fields.type == "rule")
     if entry.archived_at is not None:
         raise WriteError("that entry is archived; unarchive it first", "archived")
     _live(node)
     if base_revision != entry.rev:
         raise WriteError(f"conflict: entry is at revision {entry.rev}; read it again and resend with that "
                          "base_revision", "conflict")
-    current = {"type": entry.type, "title": entry.title, "body": entry.body, "keywords": entry.keywords}
-    values = validate_entry(fields, current)
+    current = {"type": entry.type, "title": entry.title, "body": entry.body, "keywords": entry.keywords,
+               "meta": entry.meta}
+    values = validate_entry(fields, current, extra)
     await set_links(conn, scope, "e", entry_id, node.project_id, new_links)
     if values == current:
         return int(entry.rev)
-    await _dedup(conn, scope, values, [entry_id, *distinct_from])
+    if values["type"] in FACT_TYPES:
+        await _dedup(conn, scope, values, [entry_id, *distinct_from])
     user, ts, rev = scope.principal.user_id, now(), entry.rev + 1
     an = {"an_head": analyzed_text(values["title"], *values["keywords"]), "an_body": analyzed_text(values["body"])}
     await conn.execute(update(entries).where(entries.c.id == entry_id)
-                       .values(**values, **an, rev=rev, updated_at=ts, updated_by=user))
+                       .values(**values, **an, rev=rev, updated_at=ts, updated_by=user,
+                               verified_at=ts, verified_by=user, reviewed_at=None, reviewed_by=None))
     await conn.execute(entry_revisions.insert().values(entry_id=entry_id, rev=rev, by=user, at=ts, **values))
     await _fts(conn, "entries", entry_id, an)
     if entry.is_searchable:
@@ -289,6 +376,16 @@ async def update_entry(conn: AsyncConnection, scope: Scope, entry_id: int, base_
         await _apply_df(conn, node.project_id, deltas)
     await _log(conn, node.project_id, f"e{entry_id}", "update", user, values["title"])
     return int(rev)
+
+
+async def promote(conn: AsyncConnection, scope: Scope, entry_id: int) -> bool:
+    entry, node = await get_entry(conn, scope, entry_id, lock=True)
+    await _guard(conn, scope, node, entry)
+    if not entry.draft:
+        return False
+    await conn.execute(update(entries).where(entries.c.id == entry_id).values(draft=False))
+    await _log(conn, node.project_id, f"e{entry_id}", "promote", scope.principal.user_id, entry.title)
+    return True
 
 
 async def verify_entry(conn: AsyncConnection, scope: Scope, entry_id: int) -> None:
@@ -313,17 +410,21 @@ async def archive(conn: AsyncConnection, scope: Scope, kind: str, item_id: int, 
     if kind == "e":
         entry, node = await get_entry(conn, scope, item_id, lock=True)
         await _guard(conn, scope, node, entry)
-        searchable = restore and node.is_searchable
-        await conn.execute(update(entries).where(entries.c.id == item_id).values(**values, is_searchable=searchable))
-        if searchable != entry.is_searchable:
-            await _apply_df(conn, node.project_id, _delta(_entry_tokens(entry._mapping), +1 if searchable else -1))
-        await _log(conn, node.project_id, f"e{item_id}", op, user, entry.title)
+        await set_archived(conn, entry, values, restore and node.is_searchable, op, user)
         return
     node = await get_node(conn, scope, item_id, lock=True)
     await _guard(conn, scope, node, subtree=True)
     await conn.execute(update(nodes).where(nodes.c.id == item_id).values(**values))
     await refresh_searchable(conn, node.project_id, node.path)
     await _log(conn, node.project_id, f"n{item_id}", op, user, node.title)
+
+
+async def set_archived(conn: AsyncConnection, entry: Row[Any], values: dict[str, Any], searchable: bool, op: str,
+                       by: int) -> None:
+    await conn.execute(update(entries).where(entries.c.id == entry.id).values(**values, is_searchable=searchable))
+    if searchable != entry.is_searchable:
+        await _apply_df(conn, entry.project_id, _delta(_entry_tokens(entry._mapping), +1 if searchable else -1))
+    await _log(conn, entry.project_id, f"e{entry.id}", op, by, entry.title)
 
 
 async def purge_entry(conn: AsyncConnection, scope: Scope, entry_id: int) -> None:
@@ -383,15 +484,14 @@ async def move(conn: AsyncConnection, scope: Scope, kind: str, item_id: int, tar
                target_project: int | None, across: bool = False) -> None:
     user = scope.principal.user_id
     target = await get_node(conn, scope, target_node) if target_node else None
-    if target is not None:
-        await _guard(conn, scope, target)
-        if not target.is_searchable:
-            raise WriteError("target node is archived", "archived")
+    if target is not None and not target.is_searchable:
+        raise WriteError("target node is archived", "archived")
     if kind == "e":
         if target is None:
             raise WriteError("an entry moves into a node: pass node")
         entry, node = await get_entry(conn, scope, item_id, lock=True)
         await _guard(conn, scope, node, entry)
+        await _guard(conn, scope, target, briefed=entry.type == "rule")  # as if it were added there
         _live(node)
         project_id = _crossing(scope, node.project_id, target.project_id, across)
         await conn.execute(update(entries).where(entries.c.id == item_id).values(node_id=target.id))
@@ -405,6 +505,8 @@ async def move(conn: AsyncConnection, scope: Scope, kind: str, item_id: int, tar
         return
     node = await get_node(conn, scope, item_id, lock=True)
     await _guard(conn, scope, node, subtree=True)
+    if target is not None:
+        await _guard(conn, scope, target)
     _live(node)
     if target_project and not target:
         scope.require_write(target_project)
@@ -476,8 +578,8 @@ async def _reparent(conn: AsyncConnection, node: Row[Any], parent_id: int | None
 async def create_node(conn: AsyncConnection, scope: Scope, project_id: int | None, parent_id: int | None,
                       fields: NodeFields, new_links: Links = None) -> int:
     parent = await get_node(conn, scope, parent_id, lock=True) if parent_id else None
-    if parent is not None:
-        await _guard(conn, scope, parent)
+    if parent is not None:  # a page beneath a flagged or bound one isn't injected, so any writer may add it
+        scope.require_write(parent.project_id)
         _live(parent)
         project_id = parent.project_id
     if project_id is None:
@@ -506,7 +608,7 @@ async def create_node(conn: AsyncConnection, scope: Scope, project_id: int | Non
 async def update_node(conn: AsyncConnection, scope: Scope, node_id: int, base_revision: int | None,
                       fields: NodeFields, new_links: Links = None) -> int:
     node = await get_node(conn, scope, node_id, lock=True)
-    await _guard(conn, scope, node)
+    await _guard(conn, scope, node, briefed=bool(node.binds))  # a bound page's summary opens its briefing
     _live(node)
     if base_revision != node.rev:
         raise WriteError(f"conflict: node is at revision {node.rev}; read it again", "conflict")

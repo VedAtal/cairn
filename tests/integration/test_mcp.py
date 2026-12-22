@@ -10,7 +10,7 @@ from .conftest import SERVER, World, email, mcp_session, mcp_text
 async def test_tools_and_instructions(world: World) -> None:
     async with mcp_session(world.bob) as s:
         tools = {t.name: t for t in (await s.list_tools()).tools}
-    assert set(tools) == {"search", "get", "map", "write", "admin"}
+    assert set(tools) == {"search", "get", "map", "write", "page", "admin"}
     assert tools["search"].meta == {"anthropic/alwaysLoad": True}
     assert tools["search"].annotations.read_only_hint and not tools["write"].annotations.read_only_hint  # type: ignore[union-attr]
     assert "ALWAYS confirm with the user" in (tools["admin"].description or "")
@@ -36,6 +36,9 @@ async def test_tool_flow(world: World) -> None:
             "body": "Since 2015 the MOSS rules tax e-services where the customer lives; collect two location proofs."})
         assert added.startswith(f"added: {a}:e") and added.endswith("(rev 1)")
         ref = added.split()[1]
+
+        listed = await call("search", within=node, nested=False)
+        assert f"  {ref}  reference" in listed and listed.endswith("Entries 1-1 of 1. Read any with get.")
 
         found = await call("search", concepts=["vat|sales tax", "digital|e-services"])
         assert f"· Sales tax ({node}) — VAT and sales tax rules." in found

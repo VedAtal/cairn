@@ -45,7 +45,11 @@ async def test_graph_page_has_project_selector(hosted_ui: UI) -> None:
     await hosted_ui.login()
     first = await hosted_ui.client.get("/ui/graph")
     assert first.status_code == 200 and 'id="graph-project"' in first.text and "eng / Alpha" in first.text
-    assert 'data-project="acme:p1"' in first.text and "cytoscape.min.js" in first.text
+    assert '<option value="all" selected>Everything</option>' in first.text and 'data-project="all"' in first.text
+    assert "cytoscape.min.js" in first.text
+    everything = (await hosted_ui.client.get("/ui/graph.json?project=all")).json()["nodes"]
+    roots = {n["ref"] for n in everything if n["parent"] is None}
+    assert project in roots and all(n["parent"] for n in everything if n["ref"] not in roots)
     page = await hosted_ui.client.get(f"/ui/graph?project={project}")
     assert f'<option value="{project}" selected>eng / Platform</option>' in page.text
     assert f'data-project="{project}"' in page.text
@@ -70,7 +74,7 @@ async def test_local_graph_defaults_to_personal_project(local_ui: UI) -> None:
     assert (await local_ui.client.get("/ui/graph")).status_code == 303
     await local_ui.login()
     page = await local_ui.client.get("/ui/graph")
-    assert page.status_code == 200 and 'data-project="me:p1"' in page.text and "me / Personal" in page.text
+    assert page.status_code == 200 and 'data-project="all"' in page.text and "me / Personal" in page.text
     assert (await local_ui.client.get("/ui/graph.json?project=me:p1")).json() == {"nodes": [], "edges": []}
 
 

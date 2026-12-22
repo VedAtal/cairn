@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from cairn.cli import config, harness, local
+from cairn.cli import config, harness, hooks, local
 from cairn.cli.main import CONTEXT_TOOL, main
+from cairn.gitremote import remote_of
 
 BIN = "/opt/my tools/cairn"
 MATCHER = "startup|resume|clear|compact|fork"
@@ -105,7 +106,7 @@ def test_setup_claude(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     harness.setup("claude", dry_run=True)
     assert snapshot(home) == before
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 4 and all(line.startswith("would ") for line in lines)
+    assert len(lines) == 4 + len(harness.SKILLS) and all(line.startswith("would ") for line in lines)
 
     harness.setup("claude")
     config_ = json.loads(claude_json.read_text())
@@ -115,8 +116,16 @@ def test_setup_claude(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
         "headersHelper": f'"{BIN}" auth header --server http://127.0.0.1:6804/mcp', "alwaysLoad": True}
     settings_ = json.loads(settings.read_text())
     assert settings_["model"] == "opus"
-    assert settings_["hooks"]["SessionStart"] == [other_hook, {"matcher": MATCHER, "hooks": [
-        {"type": "command", "command": BIN, "args": ["inject", "--hook", "claude-code"], "timeout": 15}]}]
+    hook = {"type": "command", "command": BIN, "args": ["inject", "--hook", "claude-code"], "timeout": 15}
+    starts = [hook | {"args": [*hook["args"], "--part", str(i), "--parts", str(hooks.START_PARTS)]}
+              for i in range(hooks.START_PARTS)]
+    assert settings_["hooks"]["SessionStart"] == [other_hook, {"matcher": MATCHER, "hooks": starts}]
+    assert settings_["hooks"]["UserPromptSubmit"] == [{"hooks": [hook]}]
+    assert settings_["hooks"]["SubagentStart"] == [{"hooks": starts}]
+    assert settings_["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [hook]}]
+    assert settings_["autoMemoryEnabled"] is False
+    assert settings_["hooks"]["PostToolUse"] == [{"matcher": harness.AFTER_TOOLS, "hooks": [hook]}]
+    assert (home / ".claude/skills/cairn-drafts/SKILL.md").read_text().startswith("---\nname: cairn-drafts\n")
     assert settings_["permissions"]["allow"] == ["Bash(ls)", *harness.READ_TOOLS]
     skill = (home / ".claude/skills/cairn-wrapup/SKILL.md").read_text()
     assert skill.startswith("---\nname: cairn-wrapup\ndescription: ")
@@ -131,7 +140,7 @@ def test_setup_claude(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
 
     harness.setup("claude", allow_writes=True)
     assert json.loads(settings.read_text())["permissions"]["allow"] == ["Bash(ls)", *harness.READ_TOOLS,
-                                                                         "mcp__cairn__write"]
+                                                                         "mcp__cairn__write", "mcp__cairn__page"]
     assert "mcp__cairn__admin" not in settings.read_text()
 
     harness.setup("claude", uninstall=True)
@@ -345,6 +354,24 @@ def test_fast_paths_do_not_import_server_stack(tmp_path: Path, monkeypatch: pyte
     assert result.stdout.strip() == "[]"
 
 
+def test_tool_hooks_load_neither_the_cli_nor_the_network_stack(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAIRN_HOME", str(tmp_path))  # they run on every Bash command and file read
+    code = (
+        "import sys\n"
+        "sys.argv = ['cairn', 'inject', '--hook', 'claude-code']\n"
+        "from cairn.cli import main\n"
+        "assert main() == 0\n"
+        "heavy = {'argparse', 'asyncio', 'subprocess', 'urllib', 'http'}\n"
+        "print(sorted({m.split('.')[0] for m in sys.modules} & heavy))"
+    )
+    given = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+    result = subprocess.run([sys.executable, "-c", code], input=json.dumps(given), capture_output=True, text=True,
+                            timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
+
+
 def test_rewire_follows_local_and_remote_changes(home: Path) -> None:
     from cairn.cli import main as cli_main
 
@@ -369,3 +396,11 @@ def test_service_restart_kickstarts_the_service(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(local, "service_start", lambda restart=False: calls.append(restart))
     main(["service", "restart"])
     assert calls == [True]
+
+
+def test_a_repos_remote_is_found_from_a_subdirectory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text('[remote "origin"]\n\turl = git@github.com:Acme/Billing.git\n')
+    (tmp_path / "src").mkdir()
+    monkeypatch.chdir(tmp_path / "src")
+    assert remote_of(".") == "github.com/acme/billing"

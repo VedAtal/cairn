@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% import "pages_macros.html" as m %}
+{% block title %}Rules · Cairn{% endblock %}
+{% block main_class %}content{% endblock %}
+{% block content %}
+{% macro url() -%}
+?{{ dict(dict(scope=scope, who=who, q=q, cmd=cmd, area=area, aud=aud), **kwargs)|urlencode }}
+{%- endmacro %}
+<div class="stack" style="gap: 6px">
+  <h1 class="h1">Rules</h1>
+  <p class="lede">A rule is a short imperative and its reason. Its page sets where it applies: rules on a page sent to
+    every session reach every session, rules on a bound page reach sessions in that repo. Add a rule from its page.</p>
+</div>
+{% if error %}<p class="error">{{ error }}</p>{% else %}
+<div class="cols">
+  <div class="wide-col" style="gap: 12px">
+    <form class="row" method="get" action="/ui/rules">
+      <div class="row" style="gap: 6px" role="group" aria-label="Where it applies">
+        {% for key, label, n in scopes %}<a class="fbtn{{ ' on' if key == scope }}" href="{{ url(scope=key) }}">{{ label }} <span style="opacity: .7">{{ n }}</span></a>{% endfor %}
+      </div>
+      <div class="seg" role="group" aria-label="Audience" style="margin-left: auto">
+        {% for key, label in [("any", "Any audience"), ("main", "Main session"), ("subagent", "Subagents")] %}
+        <a class="{{ 'on' if key == who }}" href="{{ url(who=key) }}">{{ label }}</a>{% endfor %}
+      </div>
+      {% for k, v in dict(scope=scope, who=who, area=area, aud=aud).items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+      <input type="search" name="q" value="{{ q }}" placeholder="Words in a rule" aria-label="Words in a rule">
+      <input type="search" name="cmd" value="{{ cmd }}" placeholder="A shell command it fires on" aria-label="A shell command"
+             style="font-family: var(--mono); min-width: 260px">
+      <button class="btn" type="submit">Filter</button>
+    </form>
+    {% for g in groups %}
+    <section class="stack" style="gap: 6px">
+      <div class="row" style="gap: 10px; align-items: baseline; padding: 6px 2px 0">
+        <h2 class="h3" style="font-size: 15px"><a href="/ui/r/{{ g.ref }}" style="color: var(--ink)">{{ g.title }}</a></h2>
+        {{ m.page_badges(g.every, g.areas, g.title) }}
+        {%- if not g.every and not g.areas %}<span class="xs fa">No session gets these: search finds them</span>{% endif %}
+        <span class="xs mu" style="margin-left: auto">{{ g.rows|length }} rule{{ "s" if g.rows|length != 1 }}, {{ "{:,}".format(g.size) }} bytes</span>
+      </div>
+      <div class="boxed">
+        <table style="min-width: 640px; table-layout: fixed" aria-label="Rules on {{ g.title }}">
+          <tbody>
+          {% for r in g.rows %}{% set it = r.item %}
+          <tr{% if it.provenance == "draft" %} class="held"{% endif %}>
+            <td style="width: 77%"><div class="row" style="gap: 10px; align-items: baseline; flex-wrap: nowrap">
+                <a href="/ui/r/{{ it.ref }}" style="font-weight: 600; flex: 1; color: var(--ink)">{{ it.title }}</a><span class="ref">{{ it.ref }}</span></div>
+              {% if it.body %}<div class="sm mu" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis" title="{{ it.body }}">{{ it.body }}</div>{% endif %}
+              <div class="tags" style="margin-top: 4px">{{ m.rule_badges(it.audience, it.actions, it.provenance) }}
+                {%- if it.provenance == "draft" %} <a class="xs" href="/ui/r/{{ it.ref }}">Promote or archive it</a>{% endif %}</div></td>
+            <td class="sm mono num" style="width: 9%">{{ r.size }}</td>
+            <td style="width: 14%">{{ m.pv(r.pv, r.state) }}</td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% else %}<p class="empty">{{ "No rules match." if total else "No rules yet. Add one on a page, or ask an agent to." }}</p>
+    {% endfor %}
+    <div class="sm mu">{{ shown }} of {{ total }} rules shown</div>
+  </div>
+
+  <aside class="pane" style="padding: 18px; gap: 14px; max-width: 460px; flex-basis: 360px" aria-label="Budget preview">
+    <div class="stack" style="gap: 4px">
+      <h2 class="h2">Budget preview</h2>
+      <p class="sm mu" style="margin: 0">What one session gets at start, inside its budget. Over it, the lowest priority
+        bodies are cut first and their titles kept.</p>
+    </div>
+    <div class="stack" style="gap: 6px" role="radiogroup" aria-label="Session">
+      {% for key, a, label, pv in combos %}
+      <a class="ctxb{{ ' on' if key == area and a == aud }}" href="{{ url(area=key, aud=a) }}" role="radio"
+         aria-checked="{{ 'true' if key == area and a == aud else 'false' }}">
+        <span>{{ "Subagent" if a == "subagent" else "Main session" }} {{ "outside a bound repo" if key == "none" else "in " ~ label }}</span>
+        <span class="mono xs mu">{{ "%.1f"|format(pv.wanted / 1000) }} KB</span></a>
+      {% endfor %}
+    </div>
+    <div>{% for h in pv.hooks %}<div class="xs mu" style="margin-top: 6px">Hook {{ h.number }}: {{ h.pages|join(", ") }}</div>
+      {{ m.meter(h, false, loop.last) }}{% endfor %}</div>
+    <div class="list sm">
+      <div class="li"><span style="flex: 1">Wanted</span><span class="mono">{{ "{:,}".format(pv.wanted) }} bytes</span></div>
+      <div class="li"><span style="flex: 1">Sent</span><span class="mono" style="font-weight: 650">{{ "{:,}".format(pv.sent) }} bytes</span></div>
+      <div class="li"><span style="flex: 1">Items sent in full</span><span class="mono">{{ pv.stones|selectattr("ref")|selectattr("state", "eq", "full")|list|length }}</span></div>
+      <div class="li" style="color: {{ 'var(--och)' if pv.cut('title') else 'inherit' }}"><span style="flex: 1">Sent as titles only</span><span class="mono">{{ pv.cut("title")|length }}</span></div>
+      <div class="li" style="color: {{ 'var(--och)' if pv.cut('dropped') else 'inherit' }}"><span style="flex: 1">Not sent</span><span class="mono">{{ pv.cut("dropped")|length }}</span></div>
+    </div>
+    <details><summary class="btn" style="display: inline-flex">Show the text sessions get</summary>
+      <pre class="src" style="max-height: 340px; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg); padding: 10px 12px; margin-top: 10px; font-size: 12px">{{ pv.text }}</pre>
+    </details>
+  </aside>
+</div>
+{% endif %}
+{% endblock %}

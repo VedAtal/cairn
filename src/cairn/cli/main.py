@@ -5,34 +5,33 @@ from __future__ import annotations
 import argparse
 import contextlib
 import getpass
-import hashlib
 import json
+import mimetypes
 import os
-import select
 import shutil
 import subprocess
 import sys
-import time
+import urllib.parse
 import webbrowser
 from pathlib import Path
 from typing import Any
 
-from . import gitmode, harness, local
+from .. import files
+from ..gitremote import remote_of
+from . import gitmode, harness, hooks, local
 from .config import (
-    NETWORK_ERRORS,
     CliError,
     cairn_bin,
     fetch,
     home,
     local_port,
+    network_errors,
     proven_token,
     read_toml,
     remote,
     update_toml,
-    write_private,
 )
 
-CACHE_MAX_AGE = 7 * 86400
 # For claude.ai chat, which ignores server instructions and shows deferred tools by their first sentence.
 CONTEXT_TOOL = {
     "name": "standing_instructions",
@@ -46,6 +45,8 @@ SOURCE = "git+https://github.com/VedAtal/cairn"  # not on PyPI
 # Tool installs ignore the lockfile and [tool.uv], so pin Python and the 7-day buffer.
 UV_TOOL_FLAGS = ["--managed-python", "--python", "3.14", "--exclude-newer", "7 days"]
 
+
+FAILURES: tuple[type[Exception], ...] = (CliError, *network_errors())  # reported as one line, exit 1
 
 def serve(host: str, port: int | None, local_mode: bool) -> None:
     if local_mode:
@@ -70,7 +71,7 @@ def stdio(server: str | None) -> None:
         message = json.loads(line)
         method = message.get("method")
         if method == "tools/call" and (message.get("params") or {}).get("name") == CONTEXT_TOOL["name"]:
-            hook = inject(8000, {})
+            hook = hooks.run(hooks.START_BUDGET, {})
             text = hook["hookSpecificOutput"]["additionalContext"] or hook.get("systemMessage") or "None are flagged."
             _send({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": text}]}})
             continue
@@ -78,12 +79,12 @@ def stdio(server: str | None) -> None:
             # Per message, so a server restarted under a long-lived harness is started and found again.
             base, token = _connection(server)
             status, reply = fetch(f"{base}/mcp", message, token, timeout=30)
-        except (CliError, *NETWORK_ERRORS) as exc:
+        except FAILURES as exc:
             status, reply = 0, {"message": str(exc)}
         if isinstance(reply, dict) and "jsonrpc" in reply:
             if method == "initialize" and "result" in reply:
                 # Stdio harnesses have no startup hook.
-                if context := inject(8000, {})["hookSpecificOutput"]["additionalContext"]:
+                if context := hooks.run(hooks.START_BUDGET, {})["hookSpecificOutput"]["additionalContext"]:
                     guide = reply["result"].get("instructions") or ""
                     reply["result"]["instructions"] = f"{guide}\n\n{context}".lstrip()
             elif method == "tools/list" and "result" in reply:
@@ -110,71 +111,64 @@ def _connection(server: str | None) -> tuple[str, str]:
     raise CliError("Cairn is not configured; run cairn local enable or cairn remote add")
 
 
-def inject(budget: int, given: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Never raises: a broken hook must not break the session."""
-    deadline = time.monotonic() + 4.0
-    cache = home() / "cache" / "inject.json"
+def _call(path: str, body: dict[str, Any] | bytes | None = None, timeout: float = 10.0) -> Any:
+    base, token = _connection(None)
+    status, answer = fetch(f"{base}/api/v1{path}", body, token, timeout)
+    if status != 200:
+        raise CliError(f"Cairn answered {status}: {(answer or {}).get('message', '')}")
+    return answer
+
+
+def briefing() -> None:
+    where = remote_of(os.getcwd())
+    # As a session starts: each start hook brings its share, on a budget of its own.
+    texts = [_call("/inject", {"budget": hooks.START_BUDGET, "remote": where, "part": i,
+                               "parts": hooks.START_PARTS})["text"]
+             for i in range(hooks.START_PARTS)]
+    for i, text in enumerate(texts):
+        if text:
+            print(f"===== hook {i + 1} of {hooks.START_PARTS}: {len(text.encode()):,} of {hooks.START_BUDGET:,} "
+                  f"bytes =====\n{text}")
+    if not any(texts):
+        print("No standing instructions.")
+    print(f"(area: {where or 'none, as this directory is in no repo'})")
+
+
+def attach(page: str, path: str, name: str | None) -> None:
     try:
-        given = _hook_input() if given is None else given
-        if port := local_port():
-            local.ensure_running(port, min(3.0, deadline - time.monotonic()))
-            base, token = f"http://127.0.0.1:{port}", proven_token(port, max(0.2, deadline - time.monotonic()))
-        elif found := remote():
-            base, token = found
-        else:
-            return _hook("")
-        status, body = fetch(f"{base}/api/v1/inject", {"budget": budget}, token,
-                             timeout=max(0.2, deadline - time.monotonic()))
-        if status == 200:
-            text: str = body["text"]
-            write_private(cache, json.dumps(body))
-            return _hook("" if _unchanged_on_resume(given, text) else text)
-        if status in (401, 403):
-            cache.unlink(missing_ok=True)
-            return _hook("", "Cairn: credentials rejected; run cairn remote add")
-        reason = f"server error {status}"
-    except Exception as exc:  # noqa: BLE001
-        timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
-        reason = "timed out" if timed_out else "server unreachable"
-    try:
-        fresh = cache.stat().st_mtime > time.time() - CACHE_MAX_AGE
-        cached: str | None = json.loads(cache.read_text())["text"] if fresh else None
-    except Exception:  # noqa: BLE001
-        cached = None
-    if cached is None:
-        return _hook("", f"Cairn: {reason}; no cached context")
-    return _hook(cached, f"Cairn: {reason}; showing cached context")
+        file, data = files.read(path)
+    except files.Refused as exc:
+        raise CliError(str(exc)) from exc
+    mime = mimetypes.guess_type(file.name)[0]  # from the file itself: a new name may have no extension
+    query = urllib.parse.urlencode({"page": page, "name": name or file.name, **({"mime": mime} if mime else {})})
+    answer = _call(f"/files?{query}", data, timeout=120)
+    print(f"{answer['ref']}: {answer['message']}")
 
 
-def _hook(context: str, message: str | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
-    if message:
-        out["systemMessage"] = message
-    return out
+def drafts(session: str | None) -> None:
+    query = f"?session={urllib.parse.quote(session)}" if session else ""
+    found = _call(f"/drafts{query}")
+    for d in found:
+        print(f"{d['ref']}  {d['type']:<13} {d['title']}  (on {d['page']})")
+    print(f"{len(found)} draft(s): promote with write op=promote, drop with op=archive." if found else "No drafts.")
 
 
-def _hook_input() -> dict[str, Any]:
-    with contextlib.suppress(OSError, ValueError):
-        if not sys.stdin.isatty() and select.select([sys.stdin], [], [], 0.2)[0]:
-            data = json.loads(os.read(sys.stdin.fileno(), 1 << 20) or b"{}")
-            return data if isinstance(data, dict) else {}
-    return {}
+def session_changes(session: str) -> None:
+    sets = _call(f"/changesets?limit=100{'&store=me' if local_port() else ''}")
+    mine = [c for s in sets if s["session"] == session for c in reversed(s["changes"])]
+    if not mine:
+        print("Cairn has no changes from this session.")
+    for c in mine:
+        draft = f" (subagent {c['agent']}: a draft until promoted)" if c["agent"] and c["op"] == "add" else ""
+        print(f"{c['ref']}  {c['op']:<10} {c['summary']}{draft}")
 
 
-def _unchanged_on_resume(given: dict[str, Any], text: str) -> bool:
-    session = given.get("session_id")
-    if not isinstance(session, str) or not session:
-        return False
-    marker = home() / "cache" / f"session-{hashlib.sha256(session.encode()).hexdigest()[:32]}"
-    digest = hashlib.sha256(text.encode()).hexdigest()
-    # A resumed session still holds the context it was given, so only send it again if it changed.
-    same = given.get("source") == "resume" and marker.exists() and marker.read_text() == digest
-    write_private(marker, digest)
-    for old in marker.parent.glob("session-*"):
-        with contextlib.suppress(OSError):  # another hook may be cleaning up too
-            if old.stat().st_mtime < time.time() - CACHE_MAX_AGE:
-                old.unlink()
-    return same
+def bind(page: str, path: str, unbind: bool) -> None:
+    where = remote_of(path)
+    if not where:
+        raise CliError(f"{path} is not in a git repo with an origin remote")
+    result = _call("/admin", {"op": "unbind" if unbind else "bind", "args": {"ref": page, "remote": where}})["result"]
+    print(f"{page} is bound to: {', '.join(result['binds']) or 'nothing'}")
 
 
 def remote_add(url: str, key: str | None, replace: bool) -> None:
@@ -396,10 +390,28 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--server", help="the MCP endpoint this harness config was set up for")
     p.set_defaults(run=lambda a: stdio(a.server))
 
-    p = sub.add_parser("inject", help="SessionStart hook: print the startup context")
+    p = sub.add_parser("inject", help="session, prompt and subagent hook: print the standing instructions")
     p.add_argument("--hook", choices=["claude-code", "codex"])
-    p.add_argument("--budget", type=int, default=8000)
-    p.set_defaults(run=lambda a: print(json.dumps(inject(a.budget))))
+    p.add_argument("--budget", type=int, default=hooks.START_BUDGET)
+    p.set_defaults(run=lambda a: hooks.emit(hooks.run(a.budget, hooks.read_input())))
+
+    sub.add_parser("briefing", help="what Cairn gives a session started here").set_defaults(run=lambda a: briefing())
+    p = sub.add_parser("session", help="a session's Cairn changes, drafts included")
+    p.add_argument("id")
+    p.set_defaults(run=lambda a: session_changes(a.id))
+    p = sub.add_parser("attach", help="upload a file to a page; its text becomes searchable")
+    p.add_argument("page", help="a page ref, e.g. acme:n12")
+    p.add_argument("path")
+    p.add_argument("--name", help="what to call it on the page (default: the file name)")
+    p.set_defaults(run=lambda a: attach(a.page, a.path, a.name))
+    p = sub.add_parser("drafts", help="subagents' drafts awaiting promotion, this session's or all")
+    p.add_argument("--session")
+    p.set_defaults(run=lambda a: drafts(a.session))
+    p = sub.add_parser("bind", help="tie a page to the repo holding a path, so sessions there get its rules")
+    p.add_argument("page", help="a page ref, e.g. acme:n12")
+    p.add_argument("path", nargs="?", default=".")
+    p.add_argument("--remove", action="store_true", help="unbind instead")
+    p.set_defaults(run=lambda a: bind(a.page, a.path, a.remove))
 
     p = sub.add_parser("ui", help="open the web UI, logged in")
     p.add_argument("--remote", action="store_true", help="the team server's UI, when local is also set up")
@@ -436,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         args.run(args)
-    except (CliError, *NETWORK_ERRORS) as exc:
+    except FAILURES as exc:
         print(f"cairn: {exc}", file=sys.stderr)
         return 1
     return 0

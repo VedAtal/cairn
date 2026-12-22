@@ -4,6 +4,7 @@ import asyncio
 import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from datetime import timedelta
 
 import structlog
 from fastapi import FastAPI, Request
@@ -15,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import __version__, ui
 from ..core import admin, maintenance
 from ..core.access import AccessError, NotFound, Principal
+from ..core.blobs import FolderBlobs, S3Blobs
 from ..core.refs import RefError
 from ..core.store import Federation, RemoteError, RemoteStore, SqlStore, Store, StoreUnavailable
 from ..core.write import WRITE_QUOTA, WriteError
@@ -37,7 +39,10 @@ def build_app(settings: Settings | None = None, port: int | None = None) -> Fast
     if local:
         settings.home_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     engine = make_engine(settings.database_url)
-    own = SqlStore(engine, settings.alias, None if local else WRITE_QUOTA)
+    b = settings.blobs  # hosted replicas have no volume: their files go to a bucket, if one is set
+    blobs = FolderBlobs(settings.home_dir / "blobs") if local else \
+        S3Blobs(b.bucket, b.prefix, b.endpoint_url, b.region) if b.bucket else None
+    own = SqlStore(engine, settings.alias, None if local else WRITE_QUOTA, blobs=blobs)
     stores: list[Store] = [own]
     git_on, git_remote = settings.git()
     git = GitMirror(settings.home_dir / "mirror.git", git_remote, engine) if git_on else None
@@ -64,7 +69,7 @@ def build_app(settings: Settings | None = None, port: int | None = None) -> Fast
                     log.warning("no instance admin yet; create one with: cairn remote bootstrap <url> --token <token>",
                                 token=token)
         app.state.ready = True
-        tasks = [asyncio.create_task(maintenance.run(engine))]
+        tasks = [asyncio.create_task(maintenance.run(engine, timedelta(days=settings.status_ttl_days)))]
         if git:
             await asyncio.to_thread(git.init)
             tasks.append(asyncio.create_task(git.run()))

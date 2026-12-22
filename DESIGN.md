@@ -25,7 +25,13 @@ benchmarks are listed in §18.
 2. **The agent is the LLM.** The server makes no LLM calls. The agent expands queries and judges relevance. The
    server indexes, ranks, enforces rules and stores.
 3. **What passes the write bar belongs in the store, and nothing else does.** v1's bar (transferable,
-   non-recoverable, durable) is enforced as far as a server can, and stated in the tool descriptions. What passes
+   non-recoverable, durable), plus costly to rediscover, is enforced as far as a server can, and stated in the tool
+   descriptions. Costly to rediscover keeps out quirks a capable agent finds in minutes, and decisions whose reason
+   the code or general knowledge already shows: storing them costs every search more than finding them again does.
+   Quirks of external tools and libraries stay out entirely: agents rarely search for them before hitting them, and
+   better models find or avoid them anyway. A tool's page holds how the team uses it, its patterns and conventions.
+   A rule reaches every session in its scope, so it says only what every such session needs; practice for one kind
+   of task is a note, found by the search that task starts with. What passes
    goes to Cairn in preference to a harness's local memory files. A higher write rate is fine as long as nodes keep
    the store organized (§7).
 4. **Same behavior everywhere.** Same tools, same result text, same ranking on Postgres and SQLite, local and remote.
@@ -47,10 +53,10 @@ benchmarks are listed in §18.
 | Migrations | **Alembic**, applied automatically on startup, install and update, to whichever DB is connected. |
 | Git mode | Optional, local only. The server mirrors the store to git after writes. **One-way** (DB → git), one file per entry, never a committed `.db`. Hand edits are out of scope. Restore only into an empty DB. One store per machine. |
 | IAM | **One instance admin**, created at first setup, creates all users and teams. **Team roles:** admin, member. **Project roles:** write, read, stored per project; there is no project admin. Team admins see everything in their team and are writers in every project. A member in zero projects sees nothing. Teams never get a default or team-wide project. |
-| Projects | Purely an access boundary. **Not tied to repos**: no repo↔project mapping, no scoping by cwd. |
-| Injection | Single entries or whole nodes can be flagged. **Global**: every session gets everything flagged that the user can read, within a harness-safe budget (§8). Only admins set flags. **Members cannot write to injected content.** |
+| Projects | Purely an access boundary. Projects stay untied to repos; since v3 *pages* bind to repos instead (§8.1). |
+| Injection | Single entries or whole nodes can be flagged: those go to every session, within a harness-safe budget (§8). Since v3, rules on a page bound to a repo also reach sessions working in that repo, and rules with actions show just before a matching command. Only admins flag or bind. **Members cannot write to injected content.** |
 | Lifecycle | Entries are **active** or **archived**. A changed fact is an `update` (new revision, same ref). **Archived = soft delete**: excluded from everything, reversible, and `get` returns a one-line tombstone. |
-| Team writes | Go live immediately. No review queue. |
+| Team writes | Go live immediately. No review queue. Since v3 each write is stamped with its session; a subagent's adds are drafts until its session promotes them, and a person reviews or reverts by session (§7.1). |
 | Placement | The server never defaults store, project or node. The agent asks you only when the store or project is unclear; inside a project it picks the node itself. |
 | Nodes | Agents create them freely: one whenever no node fits, and one for each substantial part of a large project (subsections, a testing runbook, infra, data sources, future work). |
 | Auth | Agents use **personal API keys** (bearer), which carry their owner's full powers, admin included. People use email + password; accounts are created by the instance admin. No SSO, no service accounts. MCP OAuth is deferred. |
@@ -154,13 +160,13 @@ All tables are defined once in SQLAlchemy Core.
 | `team_members` | team_id, user_id, role `admin\|member` | |
 | `projects` | id, uid, team_id, slug, name, archived_at, searchable_entries | Access boundary only. |
 | `project_members` | project_id, user_id, role `write\|read` | No row means no access (team admins excepted). |
-| `nodes` | id, uid, project_id, parent_id, slug, path, depth ≤ 8, title, summary ≤ 400, keywords ≤ 12, rev, inject, archived_at, archived_by, archive_reason, former_paths, an_* | ID is identity; `path` is a derived label. |
-| `entries` | id, uid, node_id, project_id (denormalized), type, title ≤ 160, body ≤ 1,500, keywords ≤ 8, rev, inject, origin `agent\|human`, created/updated/verified _by/_at, archived_at, archived_by, archive_reason, is_searchable, an_title, an_kw, an_body | One fact per row. The title states the claim. |
+| `nodes` | id, uid, project_id, parent_id, slug, path, depth ≤ 8, title, summary ≤ 400, keywords ≤ 12, rev, inject, binds, archived_at, archived_by, archive_reason, former_paths, an_* | A **page**. ID is identity; `path` is a derived label. `binds` lists normalized git remotes (§8.1). |
+| `entries` | id, uid, node_id, project_id (denormalized), type, title ≤ 160, body (limit by type), keywords ≤ 8, rev, inject, meta, draft, reviewed_at/by, created/updated/verified _by/_at, archived_at, archived_by, archive_reason, is_searchable, an_title, an_kw, an_body | A note is one fact; rules, sections, status items and artifacts are typed entries too (below). `meta` holds what a type needs. |
 | `entry_revisions` | entry_id, rev, full snapshot, by, at | History, undo, and optimistic locking (`base_revision`). |
 | `links` | from_ref, to_ref, reason | Cross-links. A reason is required. Writes add or re-reason links; only `unlink` removes one. Adding fails past 10 links the writer can see; links they can't see are neither counted nor removable by them. Hidden unless the reader can see both ends and both are active. |
 | `term_df` | term, project_id, df | Document frequency per project, counting active entries only. |
 | `vocab` | term | Insert-only token list for substring expansion. Opaque `zz…` tokens are never inserted. |
-| `change_log` | seq, project_id, ref, op, by, at, summary | The feed that replaces v1's git-diff review. Filtered by `AccessScope`. |
+| `change_log` | seq, project_id, ref, op, by, at, summary, session, agent | The feed that replaces v1's git-diff review, grouped into changesets by `session`. Filtered by `AccessScope`. |
 | `credentials` | id, user_id, kind `api_key\|web_session\|setup\|password_set`, sha256, token_prefix, name, scopes, expires_at, last_used_at, revoked_at | API keys are prefixed `cairn_pat_`. `scopes` = `{read_only, no_admin, teams\|null, projects\|null}`. |
 | `audit_log`, `schedules`, `search_log`, `meta` | | §12. `meta` holds the Alembic revision and `analyzer_version`. |
 
@@ -173,7 +179,14 @@ All tables are defined once in SQLAlchemy Core.
 | `decision` | what was chosen, why, what was rejected |
 | `reference` | stable lookups |
 | `open_question` | known unknowns |
-| `practice` | v1's `general/` working practices |
+| `rule` | an imperative, ≤ 400 characters, injected where it applies (§8); was `practice`, which inputs still accept |
+| `section` | a page's long form, ≤ 20,000 characters; `meta.position` orders a page's sections |
+| `status` | one line of where an area stands; `meta.state` now, in_flight, next or done; archived 30 days after its last update |
+| `artifact` | a file or link on a page; `meta` names it (name, mime, size, sha256 or url); the body is its text, ≤ 500,000 |
+
+Every type shares search, revisions, links, access and the mirror, which is why none got a table of its own. Rules carry
+`meta.audience` (all, main, subagent) and `meta.actions` (regexes over shell commands). Notes and rules go through the
+duplicate check; sections, status items and artifacts don't, since they aren't facts to dedupe.
 
 The node summary replaces v1's `intro.md` "What". Keywords exist on both nodes and entries.
 
@@ -215,9 +228,10 @@ Postgres not benchmarked), a path-range query took 0.03 ms and renaming a 1,254-
 | `add`, `update`, `archive`, `unarchive`, `verify`, `move`, node ops | everywhere | their team | their projects, **except injected content** | 403 `read_only` |
 | Membership, projects, cross-project moves, purge, set and clear inject flags | everywhere | their team | — | — |
 
-**Injected content is admin-only.** A flagged entry, and everything in a flagged node's subtree, can be written,
-archived or moved only by admins. Members get 403 `inject_locked`. Locking the whole subtree stops a member adding a
-child node whose entries would then be injected.
+**Injected content is admin-only.** A flagged entry, and a flagged or bound page with its own entries, can be
+written, archived or moved only by admins. Members get 403 `inject_locked`. Pages beneath stay open to writers: a flag
+or binding never reaches them, so nothing they add is injected. Archiving or moving a subtree that holds injected
+content still needs an admin.
 
 **Instance admin.** Created at first setup (§12). It can see all content, because it can appoint itself team admin
 anyway.
@@ -378,6 +392,9 @@ Steps 2–6 run in one transaction (`BEGIN IMMEDIATE` on SQLite).
    - Node: summary ≤ 400, keywords ≤ 12.
    - Keywords that repeat title words are stripped.
 3. **Secret scan:** hard reject on token patterns, private keys, high-entropy strings and `cairn_pat_` keys.
+   - A high-entropy string that splits into words (a path, `snake_case`, `kebab-case` or `CamelCase` name) passes:
+     every refusal of one in agent transcripts was a false positive. Measured 2026-12-20: 67 of the 69 refused tokens
+     pass (the 2 left are random artifact ids); 0 of 800k random base62, base64, URL-safe and UUID keys do.
 4. **Dedup gate.** You don't read anything first; the server checks.
    - The search pipeline runs over the new entry's 12 rarest head tokens. It covers **active** entries in the target
      store that the writer can read, so duplicates in other projects surface too.
@@ -389,9 +406,33 @@ Steps 2–6 run in one transaction (`BEGIN IMMEDIATE` on SQLite).
      instructions also say to search before writing.
 5. **Revision and lock checks.**
    - `update` and `update_node` need `base_revision`; a mismatch returns 409.
-   - `verify` bumps `verified_at` and `verified_by` without a new revision.
+   - `verify` bumps `verified_at` and `verified_by` without a new revision. An `update` that changes the entry bumps
+     them too: the writer just checked what it wrote.
    - Members writing to injected content get 403 `inject_locked`.
 6. **Bookkeeping:** analyzed columns, `term_df` deltas in one sorted pass, insert-only `vocab`, a `change_log` row.
+
+### 7.1 Sessions, drafts and review
+
+MCP calls carry no session, and subagents share their parent's connection, so a Claude Code hook stamps writes after
+the call (`POST /stamp` with the refs the tool answered): the writer's own unstamped changes to those refs from the
+last 10 minutes take the session and agent ids. An add stamped with an agent id becomes a **draft**: kept, readable
+by ref, but left out of `search` (unless `drafts=true`, which searches only drafts) and never injected, until `write
+op=promote`. Writes from harnesses without hooks group into changesets by writer and hour.
+
+- **Reviewing drafts.** When a subagent finishes, its `SubagentStop` hook lists the drafts it added (`GET /drafts`)
+  into the session's cache; the main session's next hook (the `Agent` tool returning, a tool call or a prompt)
+  passes the list to the main agent once, pointing it to the `cairn-drafts` skill, which promotes what passes the
+  write bar and archives the rest. `cairn drafts --session <id>` lists them too.
+
+- **Review and revert** (`/changesets/review`, `/changesets/revert`) act on the caller's own changes in the
+  session: a session id is a label any writer can stamp, so it can't reach someone else's rows, and changesets group
+  by writer and session. Review marks a session's entries reviewed.
+  Revert undoes each change the session made (an add is archived, updates go back to the revision before the session,
+  an archive is undone) unless a later change from another session touched it; those come back as conflicts, and
+  moves and page edits always do. The revert is its own changeset (`revert:<session>`).
+- **Status expiry.** The hourly maintenance archives status items not updated or confirmed (`verify`, or
+  `set_status` with the same words) for `CAIRN_STATUS_TTL_DAYS` (30).
+- Entries written before v3 went live with no review step, so the migration marks them reviewed.
 
 **Placement.** `write` must name the node, or the project for a new top-level node.
 
@@ -408,10 +449,13 @@ always win over a note.
 ## 8. Startup injection
 
 **Mechanism.** A SessionStart command hook runs `cairn inject` on `startup|resume|clear|compact|fork`, on both
-harnesses.
+harnesses. On Claude Code, `cairn setup` also installs it on the events of §8.1, and `cli/hooks.py` dispatches by
+`hook_event_name`.
 
 - The `cairn` entry module imports only the standard library before dispatching `inject`, `auth header` and
-  `stdio`, so it starts in about 20 ms. An import test enforces this.
+  `stdio`. `cairn inject` goes straight to `cli/hooks.py`, skipping argparse and the rest of the CLI, and loads the
+  HTTP stack only when it fetches: a tool hook that fetches nothing takes about 28 ms, bare Python 12 ms. Import
+  tests enforce both.
 - **Local only or both:** it calls the local server's `POST /api/v1/inject`. If the server is down, it starts it
   through the service and waits up to 3 s.
 - **Remote only:** it calls the remote directly with the stored API key.
@@ -429,9 +473,12 @@ harnesses.
 
 - The participants are `me` and each team the user can read on the remote. Each gets an equal share, unused bytes are
   redistributed, and the local server tells the remote its share.
-- On overflow, bodies are trimmed first. Then the lowest-priority items move to a "Not shown — read with get" ref
-  list.
-- Priority order: practice, gotcha, decision, reference, general, open_question, then the most recently verified.
+- On overflow, bodies are dropped first: titles are placed, then bodies fill the rest in priority order, so the
+  highest-priority rules keep theirs, and a line says some were cut. (Dropping every body at once showed agents titles
+  only, and a title alone can point the wrong way.) Then the lowest-priority items move to a "Not shown — read with
+  get" ref list.
+- Priority order: rule, gotcha, decision, reference, general, open_question, then the order written. Stable, so
+  verifying or editing an entry never reshuffles the block and resends it to running sessions.
 - Admins see their team's flagged size against the share.
 
 **Caching:**
@@ -440,6 +487,56 @@ harnesses.
 - Remote payloads are cached in `~/.cairn/cache` (0600, at most 7 days). The cache is used on timeout, network failure
   or a 5xx response, and deleted on 401/403.
 - On `resume`, a hash keyed by `sha256(session_id)` suppresses context that hasn't changed.
+
+### 8.1 Areas, actions and the six moments
+
+A page **binds** to repos (`admin bind`, or `cairn bind <page> [path]`): normalized origin remotes, so clones,
+worktrees and teammates' machines match. A session is in an area when it works in a bound repo; the hooks find the
+repo from the working directory or a file's path by reading `.git/config`, with no subprocess.
+
+An area's briefing is the page's summary, its own rules, its `now` status items and a list of its child pages. A flag or a binding covers the page it is set on and that page's own entries, never the pages beneath: those are reached only when flagged or bound themselves, so a page can grow subpages without sending them to every session. At
+session start the injected block adds an **areas** index (each bound page's Now) and, when the working directory is
+in a bound repo, that area's briefing. Rules filter by audience: `main` rules skip subagents and the reverse.
+
+Binding is admin-only, and so is what a briefing injects as instructions: a bound page's rules, and its summary,
+lock like flagged content, whether written there or moved in. Status items, sections, notes and child pages stay open to writers; the
+header frames status lines as the team's notes, not instructions. Rule `actions` are served only from rules the
+session's injection includes, so a writer can't put a command-time rule in front of other readers. Action patterns
+that can backtrack without end (a repeat around a repeat or an alternation, backreferences) are refused when
+written, and a pattern sees the first 4,000 characters of a command.
+
+| Moment | Hook | What it sends |
+|---|---|---|
+| Session start | SessionStart | flagged content, the areas index, the cwd's area (marked briefed); caches its action rules |
+| Entering an area | PostToolUse on Read, Edit, Write, MultiEdit, NotebookEdit | the area's briefing (3 KB), once per area per agent, reset on compaction |
+| A guarded command | PreToolUse on Bash | rules whose actions match the command, once per rule per agent, from the cache |
+| A subagent starts | SubagentStart | the subagent-audience block and the draft note (6 KB) |
+| Rules change | UserPromptSubmit | the block again when its digest differs, at most every 5 minutes |
+| A Cairn write | PostToolUse on the write and page tools | the session stamp (§7.1) |
+| A subagent finishes | SubagentStop, then the main session's next hook | the drafts it added, once (§7.1) |
+
+**Start hooks in parts.** Claude Code caps each hook's added context at 10,000 characters, but measures every hook
+on its own and gives the model all of them. So session and subagent starts run `START_PARTS` hooks (`--part i --parts N`), each
+with its own budget. Flagged content comes as one group per page (a flagged page with its own entries, or the page of
+an entry flagged alone), and the server splits the groups biggest first into the least loaded hook, ties
+to the lower hook and page: even, and the same split from every hook. The first hook alone keeps the session's
+records (command rules, the briefed repo, the page digests a refresh compares with) and reports failures; the others
+keep only the digests that tell them, on resume, whether to send their share again. Pages sharing a hook share its budget;
+the UI's briefing shows each hook's pages and fill. The prompt refresh stays one hook: the server gives each page a
+digest of its standing content, the session records them at start, and a refresh sends only the pages whose digest
+changed, plus a line naming any no longer sent, so it fits one budget however many pages are flagged.
+
+The tool hooks never start the server and wait at most 1 s, the prompt hook 2 s. They read the action rules cached
+from `/inject` answers (per audience) and append to a per-session "seen" file, so a race shows a briefing twice at
+worst. The refresh compares a digest the server computes over the standing instructions alone, so a status line or a
+verified date changing elsewhere doesn't resend 8 KB.
+
+`cairn setup claude` also sets Claude Code's `autoMemoryEnabled` to false: where things stand lives in status items,
+and a local memory file beside them would drift from them. Uninstalling removes the setting.
+
+**Why the subagent and refresh moments.** Without `SubagentStart`, subagents never saw the rules, so each brief had to
+send them to `get` the flagged nodes, which returned titles only and filled half their `get` calls past the cap.
+Without the refresh, a session that never compacts keeps its first copy for days.
 
 **Framing.** Flagging is admin-only, so the block is headed as standing instructions to follow. What the user says in
 the session takes precedence, and a flagged fact that contradicts the code is pointed out, not obeyed. Control tags are
@@ -451,18 +548,47 @@ neutralized, and a one-line "search Cairn before guessing" reminder follows.
 
 ## 9. MCP and API surface
 
-**Five tools**, identical in every mode:
+**The tools**, identical in every mode:
 
 | Tool | Harness default | Purpose | Key inputs |
 |---|---|---|---|
-| `search` | auto-allowed | Headlines grouped by node, ranked by concept coverage; no bodies. | `concepts[1..8]`, `stores[]`, `types[]`, `within`, `limit` (default 12) |
+| `search` | auto-allowed | Headlines grouped by node, ranked by concept coverage; no bodies. Without terms, a listing. | `concepts[1..8]` or `pattern`, `stores[]`, `types[]`, `within`, `nested`, `limit` (default 12), `offset` |
 | `get` | auto-allowed | Batch read up to 20 refs. An entry gives its full body, keywords, rev and verified date. A node gives an outline: summary, ≤ 30 children, ≤ 30 entry headlines, counts. An archived ref gives a one-line tombstone. | `refs[]`, `history` |
 | `map` | auto-allowed | Stores, readable projects (with your role) and the node tree: refs, titles, one-line summaries, counts. | `store`, `root`, `depth`, `filter` |
-| `write` | **prompts** | Ops: `add`, `update`, `archive`, `unarchive`, `verify`, `move` (within a project), `create_node`, `update_node`. The description states the write bar and the placement rule. | `op`, `node`/`project`/`ref`, `base_revision`, `entry{type, title, body, keywords, links[{to, reason}], unlink[]}`, `node_fields{…}`, `reason`, `distinct_from[]` |
+| `write` | **prompts** | Ops: `add`, `update`, `archive`, `unarchive`, `verify`, `move` (within a project), `create_node`, `update_node`, `promote` (a subagent's draft). The description states the write bar and the placement rule. | `op`, `node`/`project`/`ref`, `base_revision`, `entry{type, title, body, keywords, links[{to, reason}], unlink[]}`, `node_fields{…}`, `reason`, `distinct_from[]` |
 | `admin` | **always prompts** | Ops: users, teams, team admins, projects, membership, API keys, flag/unflag, cross-project moves, purge. The description says: "Every call changes access or what other people see. Confirm with the user before calling." | `op`, op-specific fields |
 
-- **Output cap.** Every tool result is capped at 8,000 characters. `get` fills refs in order until the cap, then lists
-  the rest as `Not returned (cap): <refs>`. `map` truncates with `more under <ref>` lines.
+- **Output cap.** Every tool result is capped at 8,000 characters. `get` fills refs in order until the cap, then
+  leads its result with the refs it left out (`Returned 5 of 12 refs … Call get again for: <refs>`): agents skimmed
+  past the same list at the end. `map` truncates with `more under <ref>` lines.
+- **`page`** writes the long form: `create` (markdown whose `## ` headings become sections), `add_section`,
+  `edit` (exact old text to new, which must match once, like a file edit), `set_status`, and `attach` (a local file
+  the local server reads, or a url, with optional text). Attach is allowed like any write, though the server reading
+  the file skips the harness's own file permissions; what guards it is that it never reads hidden files, `~/Library`,
+  hard links, or anything named like a key, token, credential, environment file, Terraform state or kubeconfig, and
+  reads through one descriptor without following a symlink. Files go to `~/.cairn/blobs/<sha[:2]>/<sha>` locally, and to S3 for a
+  hosted store (`CAIRN_BLOBS__BUCKET`, `__PREFIX`, and `__ENDPOINT_URL` for S3-compatible services; credentials from
+  the AWS chain; the `s3` extra), which keeps links only without a bucket. A hosted server can't read your disk, so
+  `cairn attach <page> <path>` uploads the file (`POST /api/v1/files`). The `page` tool attaches a path only to the
+  local store: it runs without a prompt, so text a teammate planted could otherwise steer an agent into uploading a
+  private file to their team. Downloads go through the reader's access check (`GET /api/v1/files/{ref}`,
+  always as an attachment), and a purge deletes the files nothing refers to any more.
+  Text is extracted for HTML and text files, and for PDFs when `pdftotext` exists; otherwise the agent passes it.
+- **`search` greps** when given `pattern` (exact text, or a regex with `regex=true`): matching lines with refs. A
+  regex that can backtrack without end is refused (a repeat around a repeat, or a backreference), and so is one that
+  can split a line too many ways (two open-ended repeats, or long runs of `?` and alternatives): each costs polynomial
+  time on a failed match. A regex sees each line's first 2,000 characters. The server is one process, and any reader
+  may grep; rule actions go through the same check, since every Bash command runs them.
+- **`get` reads by lines** with `offset` and `limit`; a page's outline lists sections in order, then status, rules,
+  artifacts and notes. A batch never drops a ref: what passes the cap comes back as a headline.
+- **`search` lists** when given `within` and/or `types` but no concepts or pattern: every entry in scope, unranked,
+  in page order as outlines read, `limit` at a time from `offset`, with the total. `nested=false` keeps `within` to
+  the page itself. Across stores the listing goes through them in order, so an offset carries from one store into
+  the next. With `map` (pages only, or one subtree with `root`) this answers "what is here" without search terms.
+- **Orientation before writing is an instruction, not a gate.** Agents are told to map the project and get the
+  target page (and, for a new page, its siblings) before writing, and to write in the form the page already uses.
+  A server-side refusal with a token was built and dropped: the MCP endpoint keeps no session, so it cost every
+  first write to a page a round trip even after the agent had looked.
 - **`search` loads up front.** It carries `_meta["anthropic/alwaysLoad"]` so Claude Code loads it without deferring.
   `cairn setup claude` also sets the server-level `alwaysLoad: true`, which waits up to 5 s for a cold server.
 - **Permissions** are a harness feature. A skill doesn't bypass them: when the wrap-up skill leads the agent to call
@@ -477,6 +603,8 @@ neutralized, and a one-line "search Cairn before guessing" reminder follows.
 - the write bar, one fact per entry in one to three sentences, writing to Cairn in preference to local memory files,
   creating nodes, the placement rule (an injected node only when the user asks), and updating every entry that states
   a changed fact;
+- one writer: a subagent reports what it learned instead of writing, since subagent-written entries failed the bar
+  most and flooded nodes; and no working state (progress, run status, commit ranges);
 - to confirm admin actions;
 - to cite refs in replies, never in code or docs.
 

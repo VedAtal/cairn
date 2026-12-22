@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import plistlib
 import re
@@ -13,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .config import NETWORK_ERRORS, CliError, cairn_bin, fetch, home, local_port, read_toml, update_toml, write_private
+from .config import CliError, cairn_bin, fetch, home, local_port, network_errors, read_toml, update_toml, write_private
 
 LABEL = "local.cairn.server"
 DEFAULT_PORT = 6804
@@ -118,17 +119,22 @@ def service_stop() -> None:
 def start(restart: bool = False) -> None:
     if service_file().exists():
         return service_start(restart)
-    pid = _recorded_pid()
-    if pid and not restart:
-        return
-    if pid:
-        _kill(pid)
     root = home()
+    (root / "run").mkdir(parents=True, exist_ok=True)
     (root / "logs").mkdir(parents=True, exist_ok=True)
-    with (root / "logs" / "server.log").open("ab") as log:
-        proc = subprocess.Popen([sys.executable, "-m", "cairn.cli.main", "serve", "--local"], cwd=root,
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    write_private(root / "run" / "server.pid", str(proc.pid))
+    # Session starts run several hooks at once: one launches the server, the rest find its pid.
+    with (root / "run" / "start.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pid = _recorded_pid()
+        if pid and not restart:
+            return
+        if pid:
+            _kill(pid)
+        with (root / "logs" / "server.log").open("ab") as log:
+            proc = subprocess.Popen([sys.executable, "-m", "cairn.cli.main", "serve", "--local"], cwd=root,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        write_private(root / "run" / "server.pid", str(proc.pid))
 
 
 def stop() -> None:
@@ -142,7 +148,7 @@ def stop() -> None:
 def ready(port: int, timeout: float = 1.0, path: str = "/readyz") -> bool:
     try:
         return fetch(f"http://127.0.0.1:{port}{path}", timeout=timeout)[0] == 200
-    except NETWORK_ERRORS:
+    except network_errors():
         return False
 
 

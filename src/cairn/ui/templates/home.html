@@ -1,32 +1,142 @@
 {% extends "base.html" %}
 {% import "pages_macros.html" as m %}
-{% block title %}Browse · Cairn{% endblock %}
-{% block head %}{{ m.style() }}{% endblock %}
+{% block title %}Briefing · Cairn{% endblock %}
+{% block main_class %}content{% endblock %}
+{% block crumbs %}<a href="/ui">Briefing</a><span class="sep">/</span>
+  <span class="here">{{ page.title if page else "Outside a bound repo" }}</span>{% endblock %}
+{% block head %}{% with project = "all", error = "" %}{% include "graph_assets.html" %}{% endwith %}{% endblock %}
 {% block content %}
-{% if error %}<p class="error">{{ error }}</p>{% endif %}
-{% if tree %}
-{% for s in tree.stores %}
-<section class="stack">
-  <div class="head"><h1>{{ s.store }}</h1><span class="muted small">signed in as {{ s.user }}</span></div>
-  {% for pr in s.projects %}
-  <div class="card">
-    <div class="head">
-      <div><a href="/ui/r/{{ pr.ref }}"><strong>{{ pr.team }} / {{ pr.name }}</strong></a>
-        <span class="badge" title="your role">{{ pr.role }}</span></div>
-      <a class="small" href="/ui/graph?project={{ pr.ref }}">Graph</a>
+{% if error %}<p class="error">{{ error }}</p>{% else %}
+<div class="row" style="justify-content: space-between">
+  <div class="row">
+    <span class="sm mu">Preview the briefing for a session in</span>
+    <div class="seg" role="group" aria-label="Area">
+      {% for a in areas %}<a class="{{ 'on' if a.ref == area }}" href="?area={{ a.ref }}&amp;aud={{ aud }}">{{ a.title }}</a>{% endfor %}
+      <a class="{{ 'on' if area == 'none' }}" href="?area=none&amp;aud={{ aud }}">No bound repo</a>
     </div>
-    {% if pr.nodes %}{{ m.tree(pr.nodes) }}
-    {% else %}<p class="muted small">No nodes yet.{% if pr.role != "read" %} Create the first one below; agents can
-      then place entries in it.{% endif %}</p>{% endif %}
-    {% if pr.role != "read" %}
-    <details class="act"><summary>New top-level node</summary>{{ m.node_form("/ui/r/" ~ pr.ref ~ "/node") }}</details>
+  </div>
+  <div class="row">
+    <span class="sm mu">as</span>
+    <div class="seg" role="group" aria-label="Audience">
+      <a class="{{ 'on' if aud == 'main' }}" href="?area={{ area }}&amp;aud=main">Main session</a>
+      <a class="{{ 'on' if aud == 'subagent' }}" href="?area={{ area }}&amp;aud=subagent">Subagent</a>
+    </div>
+  </div>
+</div>
+
+<div class="row" style="justify-content: space-between; align-items: flex-end">
+  <div class="stack" style="gap: 6px; min-width: 0">
+    {% if page %}
+    <h1 class="h1"><a href="/ui/r/{{ page.ref }}" style="color: inherit">{{ page.title }}</a></h1>
+    <div class="tags">{{ m.page_badges(page.inject, page.binds) }}<span class="sm mu">Sessions working in it start with this briefing</span></div>
+    {% if page.summary %}<p class="lede">{{ page.summary }}</p>{% endif %}
+    {% else %}
+    <h1 class="h1">Any other directory</h1>
+    <div class="sm mu">{% if area != "none" %}That page isn't bound to a repo, or isn't visible to you. {% endif %}No page
+      is bound here, so a session gets only what is sent to every session</div>
+    {% if not areas %}<p class="lede">Bind a page to a repo (in the page's "Who gets this page" box) so sessions there
+      start with its rules, its status and its pages.</p>{% endif %}
     {% endif %}
   </div>
-  {% else %}
-  <p class="muted">No projects visible to you here. A team admin can add you to a project.</p>
-  {% endfor %}
+  {% if waiting %}<a class="btn" href="/ui/review" style="color: var(--och); border-color: var(--och)">
+    {{ waiting }} change{{ "s" if waiting != 1 }} {{ "here " if page }}wait{{ "s" if waiting == 1 }} for review</a>{% endif %}
+</div>
+
+<section class="pane sec" style="padding: 18px 20px 14px" aria-label="Injection budget">
+  <div class="sech">
+    <h2 class="h2">{{ "A subagent" if aud == "subagent" else "A main session" }} here starts with {{ "{:,}".format(pv.wanted) }} bytes
+      over {{ pv.hooks|length }} hook{{ "s" if pv.hooks|length != 1 }}</h2>
+    <span class="sm" style="color: {{ 'var(--och)' if pv.cut('title') or pv.cut('dropped') else 'var(--mu)' }}">
+      {%- if pv.cut("title") or pv.cut("dropped") %}{{ pv.cut("title")|length }} sent as titles only,
+      {{ pv.cut("dropped")|length }} not sent{% else %}each hook has {{ pv.budget // 1000 }} KB; nothing cut{% endif %}</span>
+  </div>
+  {% if pv.stones %}{% for h in pv.hooks %}
+  <div class="sm mu" style="margin-top: 10px">Hook {{ h.number }}: {{ h.pages|join(", ") }} ·
+    {{ "{:,}".format(h.sent) }} of {{ "{:,}".format(h.budget) }} bytes sent</div>
+  {{ m.meter(h, legend=loop.last) }}{% endfor %}{% else %}<p class="empty">Nothing is injected yet: flag a page for every session,
+    or bind one to a repo.</p>{% endif %}
+  {% if pv.cut("title") or pv.cut("dropped") %}
+  <details class="sm"><summary class="mu">What was cut</summary>
+    <ul class="list">
+      {% for s in pv.cut("title") + pv.cut("dropped") %}
+      <li><a href="/ui/r/{{ s.ref }}">{{ s.name }}</a> <span class="ref">{{ s.ref }}</span>
+        <span class="mu">{{ "title only" if s.state == "title" else "not sent" }}, {{ s.size }} bytes wanted</span></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  {% if unreachable %}<p class="error sm">Unreachable: {{ unreachable|join(", ") }}</p>{% endif %}
 </section>
-{% endfor %}
-{% if tree.unreachable %}<p class="error small">Unreachable: {{ tree.unreachable|join(", ") }}</p>{% endif %}
+
+<div class="grid2">
+  <div>
+    <section class="sec">
+      <div class="sech"><h2 class="h2">Now</h2>{% if page %}<a class="sm" href="/ui/r/{{ page.ref }}#status">Status on {{ page.title }}</a>{% endif %}</div>
+      {% if now %}
+      <ul class="list">
+        {% for n in now %}<li class="li"><span style="width: 7px; height: 7px; border-radius: 50%; background: var(--ink); flex: none; transform: translateY(-2px)"></span>
+          <a href="/ui/r/{{ n.ref }}" style="color: var(--ink)">{{ n.title }}</a></li>{% endfor %}
+      </ul>
+      {% elif page %}<p class="empty">Nothing is marked Now on {{ page.title }}.</p>
+      {% else %}<p class="empty">Sessions outside a bound repo get no status. Bind a page to a repo so its sessions start
+        with where things stand.</p>{% endif %}
+    </section>
+
+    <section class="sec">
+      <div class="sech"><h2 class="h2">Recent changes{{ " here" if page }}</h2><a class="sm" href="/ui/review">Open review feed</a></div>
+      {% if recent %}
+      <div style="overflow-x: auto">
+        <table style="min-width: 520px">
+          <thead><tr><th style="width: 17%">When</th><th>Change</th><th style="width: 20%">Session</th><th style="width: 14%">State</th></tr></thead>
+          <tbody>
+          {% for r in recent %}{% set c = r.change %}
+          <tr><td class="sm mu">{{ c.at[5:16].replace("T", " ") }}</td>
+            <td><div class="sm">{{ ops.get(c.op, c.op) }}: <a href="/ui/r/{{ c.ref }}" style="color: var(--ink)">{{ c.summary }}</a></div>
+              {% if r.page_title %}<div class="xs fa">{{ r.page_title }}</div>{% endif %}</td>
+            <td class="sm mu">{% if c.session %}<a class="mu" href="/ui/review?s={{ c.session|urlencode }}">{{ c.session[:8] }}</a>{% else %}{{ c.by }}{% endif %}
+              {%- if c.agent %}, subagent{% endif %}</td>
+            <td>{{ m.pv(r.pv, r.state) }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="empty">No changes{{ " here" if page }} yet.</p>{% endif %}
+    </section>
+  </div>
+
+  <div>
+    <section class="sec">
+      <div class="sech"><h2 class="h2">Rules in scope</h2><a class="sm" href="/ui/rules?area={{ area }}&amp;aud={{ aud }}">All rules and full preview</a></div>
+      {% if rules %}
+      <div class="list">
+        {% for g in rules %}<div class="li" style="align-items: center"><i class="stone {{ g.cls }}" style="width: 14px; height: 11px; flex: none"></i>
+          <a href="/ui/r/{{ g.ref }}" style="color: var(--ink); flex: 1; min-width: 0">{{ g.title }}</a>{% if g.where == "every session" %}<span class="tag every">Every session</span>{% else %}<span class="tag bound">This repo</span>{% endif %}
+          <span class="sm mu" style="width: 64px; text-align: right">{{ g.count }} rule{{ "s" if g.count != 1 }}</span>
+          <span class="sm mono" style="width: 64px; text-align: right">{{ "%.1f"|format(g.size / 1000) }} KB</span></div>{% endfor %}
+      </div>
+      {% else %}<p class="empty">No rules reach this session.</p>{% endif %}
+    </section>
+    <section class="sec">
+      <div class="sech"><h2 class="h2">Page index</h2>{% if page %}<span class="sm mu">{{ page.children|length }} page{{ "s" if page.children|length != 1 }}, titles and summaries only</span>{% endif %}</div>
+      {% if page and page.children %}
+      <div class="list">
+        {% for c in page.children %}<div class="li"><a href="/ui/r/{{ c.ref }}" style="color: var(--ink); font-weight: 600; white-space: nowrap">{{ c.title }}</a>
+          <span class="sm mu" style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ c.summary or "" }}</span>
+          <span class="ref">{{ c.ref }}</span></div>{% endfor %}
+      </div>
+      {% else %}<p class="empty">{{ "No pages under this one." if page else "Not sent outside a bound area." }}</p>{% endif %}
+    </section>
+  </div>
+</div>
 {% endif %}
+
+<section class="pane sec" style="padding: 18px 20px 14px" aria-label="Everything, as a graph">
+  <div class="sech"><h2 class="h2">Everything, as a graph</h2><a class="sm" href="/ui/graph">Open full screen</a></div>
+  {% with project = "all", error = "" %}
+  <div class="graph" style="height: 520px">
+    <div class="graph-bar row">{% include "graph_controls.html" %}</div>
+    {% include "graph_stage.html" %}
+  </div>
+  {% endwith %}
+</section>
 {% endblock %}

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import math
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import BindParameter, bindparam, func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ..db.schema import entries, nodes, projects, teams, term_df, vocab
+from ..models import PAGE_TYPES
 from .analyzer import Variant, expansion, variant
+from .refs import RefError
 
 CAND_LIMIT = 200
 NODE_LIMIT = 3
@@ -54,6 +58,7 @@ class Hit:
     team: str
     matched: list[str]
     features: tuple[int, int, int, int, int]
+    provenance: str = ""
 
 
 @dataclass
@@ -189,13 +194,65 @@ def _branches(kind: str, dialect: str, concepts: list[Concept], params: dict[str
     return out
 
 
-def _subtree(within: tuple[str, int, str | None], path_col: str, params: dict[str, Any]) -> str:
-    kind, params["wp"], wpath = within
-    if kind != "n":
+def _like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+class Within(NamedTuple):
+    project_id: int
+    path: str | None = None  # None: the whole project
+    nested: bool = True  # the pages beneath the path too
+
+
+def _subtree(within: Within, path_col: str, params: dict[str, Any]) -> str:
+    params["wp"] = within.project_id
+    if within.path is None:
         return ""
-    escaped = (wpath or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    params["wpath"], params["wlike"] = wpath, f"{escaped}/%"
+    params["wpath"] = within.path
+    if not within.nested:
+        return f" AND {path_col} = :wpath"
+    params["wlike"] = f"{_like(within.path)}/%"
     return f" AND ({path_col} = :wpath OR {path_col} LIKE :wlike ESCAPE '\\')"
+
+
+def _scope(params: dict[str, Any], binds: list[BindParameter[Any]], types: list[str] | None,
+           within: Within | None, drafts: bool | None) -> str:
+    """The filters every entry query shares; drafts=None takes drafts and the rest alike."""
+    out = "" if drafts is None else " AND e.draft" if drafts else " AND NOT e.draft"
+    if types:
+        out += " AND e.type IN :types"
+        params["types"] = types
+        binds.append(bindparam("types", expanding=True))
+    if within:
+        out += " AND e.project_id = :wp"
+        if path := _subtree(within, "path", params):
+            out += f" AND e.node_id IN (SELECT id FROM nodes WHERE project_id = :wp{path})"
+    return out
+
+
+def _start(pids: list[int]) -> tuple[dict[str, Any], list[BindParameter[Any]]]:
+    return {"pids": pids}, [bindparam("pids", expanding=True)]
+
+
+async def listing(conn: AsyncConnection, pids: list[int], *, types: list[str] | None = None,
+                  within: Within | None = None, drafts: bool = False, offset: int = 0,
+                  limit: int = 50) -> tuple[list[Any], int]:
+    """Every entry in scope with no ranking, in page order as an outline reads, and how many there are."""
+    if not pids:
+        return [], 0
+    params, binds = _start(pids)
+    source = ("FROM entries e JOIN nodes n ON n.id = e.node_id WHERE e.is_searchable AND e.project_id IN :pids"
+              + _scope(params, binds, types, within, drafts))
+    rank = " ".join(f"WHEN '{t}' THEN {i}" for i, t in enumerate(PAGE_TYPES))
+    position = ("json_extract(e.meta, '$.position')" if conn.dialect.name == "sqlite"
+                else "CAST(e.meta ->> 'position' AS FLOAT)")
+    rows = (await conn.execute(text(
+        f"SELECT e.id, e.type, e.title, e.node_id, n.title AS node_title, n.path {source} "
+        f"ORDER BY e.project_id, n.path, CASE e.type {rank} ELSE {len(PAGE_TYPES)} END, "
+        f"COALESCE({position}, e.id), e.id LIMIT {int(limit)} OFFSET {int(offset)}").bindparams(*binds),
+        params)).all()
+    total = (await conn.execute(text(f"SELECT COUNT(*) {source}").bindparams(*binds), params)).scalar_one()
+    return list(rows), int(total)
 
 
 async def candidates(
@@ -204,24 +261,16 @@ async def candidates(
     pids: list[int],
     *,
     types: list[str] | None = None,
-    within: tuple[str, int, str | None] | None = None,
+    within: Within | None = None,
     exclude: list[int] | None = None,
     limit: int = CAND_LIMIT,
     match_all: bool = False,
+    drafts: bool | None = False,
 ) -> list[int]:
     if not concepts or not pids:
         return []
-    params: dict[str, Any] = {"pids": pids}
-    binds: list[BindParameter[Any]] = [bindparam("pids", expanding=True)]
-    filters = ""
-    if types:
-        filters += " AND e.type IN :types"
-        params["types"] = types
-        binds.append(bindparam("types", expanding=True))
-    if within:
-        filters += " AND e.project_id = :wp"
-        if path := _subtree(within, "path", params):
-            filters += f" AND e.node_id IN (SELECT id FROM nodes WHERE project_id = :wp{path})"
+    params, binds = _start(pids)
+    filters = _scope(params, binds, types, within, drafts)
     if exclude:
         filters += " AND e.id NOT IN :exclude"
         params["exclude"] = exclude
@@ -243,7 +292,7 @@ async def candidates(
 
 
 async def node_candidates(conn: AsyncConnection, concepts: list[Concept], pids: list[int],
-                          within: tuple[str, int, str | None] | None) -> list[int]:
+                          within: Within | None) -> list[int]:
     if not concepts or not pids:
         return []
     params: dict[str, Any] = {"pids": pids}
@@ -297,15 +346,16 @@ async def search(
     pids: list[int],
     *,
     types: list[str] | None = None,
-    within: tuple[str, int, str | None] | None = None,
+    within: Within | None = None,
     limit: int = 12,
+    drafts: bool = False,
 ) -> Result:
     common_only = await plan(conn, concepts, pids)
-    ids = await candidates(conn, concepts, pids, types=types, within=within, match_all=common_only)
+    ids = await candidates(conn, concepts, pids, types=types, within=within, match_all=common_only, drafts=drafts)
     hits = await _entry_hits(conn, concepts, pids, ids) if ids else []
     hits.sort(key=sort_key)
     hits = hits[:limit]
-    found = [] if types else await _node_hits(conn, concepts, pids, within, {h.node_id for h in hits},
+    found = [] if types or drafts else await _node_hits(conn, concepts, pids, within, {h.node_id for h in hits},
                                                hits[0].features[0] if hits else 1)
     return Result(hits, found, common_only)
 
@@ -314,6 +364,7 @@ async def _entry_hits(conn: AsyncConnection, concepts: list[Concept], pids: list
     rows = await conn.execute(
         select(
             entries.c.id, entries.c.type, entries.c.title, entries.c.verified_at, entries.c.an_head, entries.c.an_body,
+            entries.c.draft, entries.c.reviewed_at,
             nodes.c.id.label("node_id"), nodes.c.title.label("node_title"), nodes.c.summary, nodes.c.path,
             nodes.c.depth, nodes.c.an_head.label("node_head"), nodes.c.an_desc,
             projects.c.slug.label("project"), teams.c.slug.label("team"),
@@ -333,12 +384,13 @@ async def _entry_hits(conn: AsyncConnection, concepts: list[Concept], pids: list
                 id=r["id"], type=r["type"], title=r["title"], verified_at=_date(r["verified_at"]),
                 node_id=r["node_id"], node_title=r["node_title"], node_summary=r["summary"], node_path=r["path"],
                 project=r["project"], team=r["team"], matched=matched, features=(c, e, s, v, r["depth"]),
+                provenance=provenance(r["draft"], r["reviewed_at"]),
             ))
     return hits
 
 
 async def _node_hits(conn: AsyncConnection, concepts: list[Concept], pids: list[int],
-                     within: tuple[str, int, str | None] | None, shown: set[int], best: int) -> list[NodeHit]:
+                     within: Within | None, shown: set[int], best: int) -> list[NodeHit]:
     ids = [i for i in await node_candidates(conn, concepts, pids, within) if i not in shown]
     if not ids:
         return []
@@ -360,6 +412,10 @@ async def _node_hits(conn: AsyncConnection, concepts: list[Concept], pids: list[
     return found[:NODE_LIMIT]
 
 
+def provenance(draft: bool, reviewed_at: Any) -> str:
+    return "draft" if draft else "reviewed" if reviewed_at else "unreviewed"
+
+
 def sort_key(hit: Hit | NodeHit, store_order: int = 0) -> tuple[int, ...]:
     c, e, s, v, depth = hit.features
     return (-c, -e, -s, -v, -depth, store_order, -hit.id)
@@ -367,3 +423,95 @@ def sort_key(hit: Hit | NodeHit, store_order: int = 0) -> tuple[int, ...]:
 
 def _date(value: Any) -> str:
     return str(value)[:10]
+
+
+@dataclass
+class GrepMatch:
+    id: int
+    type: str
+    title: str
+    node_id: int
+    path: str
+    lines: list[tuple[int, str]]
+
+
+GREP_LINES, GREP_WIDTH = 5, 300
+REGEX_SPAN = 2000  # a regex sees each line's first characters only, so a slow pattern stays bounded
+MAX_WAYS = 4 * REGEX_SPAN  # one open-ended repeat, with a few ? or alternatives around it
+_REPEATS = {"MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"}
+_SUBS: dict[str, Callable[[Any], list[Any]]] = {
+    **dict.fromkeys(_REPEATS, lambda av: [av[2]]), "BRANCH": lambda av: av[1], "SUBPATTERN": lambda av: [av[-1]],
+    "ASSERT": lambda av: [av[1]], "ASSERT_NOT": lambda av: [av[1]], "ATOMIC_GROUP": lambda av: [av]}
+
+
+def safe_regex(pattern: str, flags: int = 0) -> re.Pattern[str]:
+    # Refuses what backtracks without end: a repeat around a repeat or an alternation, and backreferences.
+    try:
+        compiled = re.compile(pattern, flags)
+        tree = re._parser.parse(pattern, flags)  # type: ignore[attr-defined]
+    except re.error as exc:
+        raise ValueError(f"{pattern!r} isn't a valid regular expression: {exc}") from exc
+    if _risky(tree, inside=False):
+        raise ValueError(f"{pattern!r} can backtrack without end (a repeat around another repeat or an alternation, "
+                         "or a backreference): rewrite it without one")
+    if _ways(tree) > MAX_WAYS:
+        raise ValueError(f"{pattern!r} can split a line too many ways (more than one * or +, or many ? and "
+                         "alternatives): keep one open-ended repeat and anchor the rest on literal text")
+    return compiled
+
+
+def _ways(tree: Any) -> int:
+    """How many ways the pattern could split one stretch of text: backtracking tries them all on a failed match."""
+    total = 1
+    for op, av in tree:
+        name = str(op)
+        if name == "BRANCH":
+            total *= sum(_ways(alt) for alt in av[1])
+        elif name in _REPEATS:
+            low, high, inner = av[0], av[1], _ways(av[2])
+            if high == re._constants.MAXREPEAT:  # type: ignore[attr-defined]
+                total *= REGEX_SPAN * (MAX_WAYS + 1 if inner > 1 else 1)  # a choice repeated per character
+            else:
+                total *= (high - low + 1) * min(inner ** high, MAX_WAYS + 1)
+        else:
+            total *= max([_ways(sub) for sub in _SUBS.get(name, lambda _: [])(av)], default=1)
+    return total
+
+
+def _risky(tree: Any, inside: bool) -> bool:
+    for op, av in tree:
+        name = str(op)
+        if name in ("GROUPREF", "GROUPREF_EXISTS") or (name == "BRANCH" and inside):
+            return True
+        deeper = inside
+        if name in _REPEATS:
+            if inside and av[1] > 1:
+                return True
+            deeper = inside or av[1] > 1
+        if any(_risky(sub, deeper) for sub in _SUBS.get(name, lambda _: [])(av)):
+            return True
+    return False
+
+
+async def grep(conn: AsyncConnection, pattern: str, regex: bool, pids: list[int], *, types: list[str] | None = None,
+               within: Within | None = None, limit: int = 12, drafts: bool = False) -> list[GrepMatch]:
+    try:
+        rx = safe_regex(pattern if regex else re.escape(pattern), re.IGNORECASE)
+    except ValueError as exc:
+        raise RefError(str(exc)) from exc
+    span = REGEX_SPAN if regex else None
+    params, binds = _start(pids)
+    filters = _scope(params, binds, types, within, drafts)
+    if not regex and pattern.isascii():  # a literal narrows in SQL first; SQLite's lower() folds ASCII only
+        filters += " AND lower(e.title || ' ' || e.body) LIKE :literal ESCAPE '\\'"
+        params["literal"] = f"%{_like(pattern.lower())}%"
+    q = text(f"SELECT e.id, e.type, e.title, e.body, e.node_id, n.path FROM entries e JOIN nodes n ON n.id = e.node_id "
+             f"WHERE e.is_searchable AND e.project_id IN :pids{filters} ORDER BY e.id DESC").bindparams(*binds)
+    found = []
+    for r in await conn.execute(q, params):
+        lines = [(n, line[:GREP_WIDTH]) for n, line in enumerate(r.body.split("\n"), 1) if rx.search(line[:span])]
+        if lines or rx.search(r.title):
+            found.append(GrepMatch(r.id, r.type, r.title, r.node_id, r.path, lines[:GREP_LINES]))
+            if len(found) >= limit:
+                break
+    return found

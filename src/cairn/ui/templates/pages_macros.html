@@ -1,41 +1,23 @@
-{% macro style() %}
-<style>
-  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; }
-  .meta { color: var(--muted); font-size: 0.85rem; margin: 0.25rem 0 1rem; }
-  .grow { flex: 1; min-width: 12rem; }
-  .tree, .tree ul { list-style: none; margin: 0; padding: 0; }
-  .tree { margin-top: 0.5rem; }
-  .tree ul { margin-left: 0.35rem; padding-left: 0.9rem; border-left: 1px solid var(--line); }
-  .tree li { padding: 0.15rem 0; }
-  .count { font-size: 0.72rem; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
-           padding: 0 0.4rem; margin-left: 0.2rem; }
-  .kw { display: inline-block; font-size: 0.78rem; color: var(--muted); border: 1px solid var(--line);
-        border-radius: 4px; padding: 0 0.35rem; margin: 0 0.25rem 0.25rem 0; }
-  .acts { display: flex; flex-direction: column; gap: 0.6rem; }
-  details.act { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 0.55rem 0.9rem; }
-  details.act > summary { cursor: pointer; font-weight: 550; font-size: 0.93rem; }
-  details.act[open] > summary { margin-bottom: 0.8rem; }
-  .card details.act { margin-top: 0.8rem; background: var(--bg); }
-  textarea.short { min-height: 4.5rem; font-family: inherit; font-size: inherit; }
-  fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0; padding: 0.5rem 0.8rem 0.7rem;
-             display: flex; flex-direction: column; gap: 0.4rem; }
-  .linkrow input:first-child { width: 11rem; }
-  .err:empty { display: none; }
-  .group { margin-top: 1.4rem; }
-  .group .list { margin-left: 0.2rem; }
-  .rev { padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
-</style>
-{% endmacro %}
-
 {% macro tree(nodes) %}
-<ul class="tree">
+<ul class="nodetree">
   {% for n in nodes recursive %}
-  <li><a href="/ui/r/{{ n.ref }}">{{ n.title }}</a><span class="count" title="entries">{{ n.entries }}</span>
+  <li><a href="/ui/r/{{ n.ref }}">{{ n.title }}</a> {{ page_badges(n.inject, n.binds) }}<span class="count" title="entries">{{ n.entries }}</span>
     {% if n.summary %}<span class="muted small"> — {{ n.summary }}</span>{% endif %}
     {% if n.children %}<ul>{{ loop(n.children) }}</ul>{% endif %}</li>
   {% endfor %}
 </ul>
 {% endmacro %}
+
+{% macro page_badges(inject, binds, via="") %}
+{%- if inject %}<span class="tag every" title="Every session starts with {{ 'the page ' ~ via ~ ' and what is on it' if via else 'this page and what is on it' }}">Every session</span>{% endif %}
+{%- for b in binds %} <span class="tag bound" title="{{ 'Through the page ' ~ via ~ ', which is' if via else 'This page is' }} bound to this repo">{{ "Sessions in " if via else "Bound to " }}{{ b }}</span>{% endfor %}
+{%- endmacro %}
+
+{% macro rule_badges(audience, actions, provenance="") %}
+{%- if audience == "main" %}<span class="tag who">Main session only</span>{% elif audience == "subagent" %}<span class="tag who">Subagents only</span>{% endif %}
+{%- for a in actions or [] %} <span class="tag cmd" title="Shown before a shell command matching this pattern">Before: <code>{{ a }}</code></span>{% endfor %}
+{%- if provenance == "draft" %} <span class="tag draft" title="A subagent's addition, kept out of search and sessions until promoted">Draft</span>{% endif %}
+{%- endmacro %}
 
 {% macro links(item) %}
 {% for heading, rows in [("Links to", item.links), ("Linked from", item.linked_from)] if rows %}
@@ -51,7 +33,7 @@
 
 {% macro link_rows(links) %}
 <fieldset>
-  <legend class="small muted">Links: target ref and what the dependency does to you</legend>
+  <legend class="small muted">Links to other notes or pages: its ref (like me:e12) and why it matters here</legend>
   {% for i in range(links|length + 2) %}{% set l = links[i] if i < links|length else none %}
   <div class="row linkrow"><input name="to{{ i }}" placeholder="target ref" value="{{ l.ref if l else '' }}">
     <input class="grow" name="reason{{ i }}" placeholder="reason" value="{{ l.reason if l else '' }}">
@@ -60,31 +42,55 @@
 </fieldset>
 {% endmacro %}
 
+{% set STATES = {"now": "Now", "in_flight": "In flight", "next": "Next", "done": "Done"} %}
+
+{% macro flag_button(item, target="#msg") %}
+<button class="secondary" hx-post="/ui/r/{{ item.ref }}/{{ 'unflag' if item.inject else 'flag' }}" hx-target="{{ target }}">
+  {{ "Stop sending to every session" if item.inject else "Send to every session" }}</button>
+{% endmacro %}
+
+{% set LABELS = {"gotcha": "Gotcha: a trap to avoid", "decision": "Decision", "reference": "Reference",
+    "general": "Note", "open_question": "Open question", "rule": "Rule: an instruction sessions follow",
+    "status": "Status line: where work stands", "section": "Section of this page"} %}
+
 {% macro entry_form(action, types, item=none) %}
-<form class="stack" hx-post="{{ action }}" hx-target="find .err">
+<form class="stack entry-form" hx-post="{{ action }}" hx-target="find .err"{% if item %} data-type="{{ item.type }}"{% endif %}>
   {% if item %}<input type="hidden" name="base_revision" value="{{ item.rev }}">{% endif %}
-  <label>Type <select name="type">
-    {% for t in types %}<option value="{{ t }}" {% if item and item.type == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
-  </select></label>
-  <label>Title <input name="title" value="{{ item.title if item else '' }}" placeholder="One line stating the fact" required></label>
-  <label>Body <textarea name="body">{{ item.body if item else '' }}</textarea></label>
+  {% if item and item.type in ("status", "section") %}<input type="hidden" name="type" value="{{ item.type }}">
+  {% else %}<label>Kind <select name="type">
+    {% for t in types %}<option value="{{ t }}" {% if item and item.type == t %}selected{% endif %}>{{ LABELS.get(t, t) }}</option>{% endfor %}
+  </select></label>{% endif %}
+  <label>Title <input name="title" value="{{ item.title if item else '' }}" placeholder="One line stating it" required></label>
+  <label class="for-status">State <select name="state">
+    {% for v, l in STATES.items() %}
+    <option value="{{ v }}"{% if item and item.meta.state == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+  <label>{{ "Text" if item and item.type == "section" else "Body" }} <textarea name="body">{{ item.body if item else '' }}</textarea></label>
+  <label class="for-rule">Who gets it <select name="audience">
+    {% for v, l in [("all", "All sessions"), ("main", "Main session only"), ("subagent", "Subagents only")] %}
+    <option value="{{ v }}"{% if item and (item.meta.audience or "all") == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+  <label class="for-rule">Also show it before shell commands matching <span class="xs mu">(a regular expression per line, like <code>git push.*main</code>; leave empty for none)</span>
+    <textarea class="short" name="actions" style="font-family: var(--mono)">{{ (item.meta.actions or [])|join("\n") if item else "" }}</textarea></label>
   <label>Keywords <input name="keywords" value="{{ item.keywords|join(', ') if item else '' }}" placeholder="comma separated"></label>
   {{ link_rows(item.links if item else []) }}
   <div class="err"></div>
-  <div class="row"><button type="submit">{{ "Save" if item else "Add entry" }}</button></div>
+  <div class="row"><button type="submit">{{ "Save" if item else "Add" }}</button></div>
 </form>
 {% endmacro %}
 
-{% macro node_form(action, node=none) %}
+{% macro page_form(action, node=none) %}
 <form class="stack" hx-post="{{ action }}" hx-target="find .err">
-  {% if node %}<input type="hidden" name="base_revision" value="{{ node.rev }}">
-  {% else %}<label>Slug <input name="slug" pattern="[a-z0-9_]{1,48}" placeholder="billing" required></label>{% endif %}
+  {% if node %}<input type="hidden" name="base_revision" value="{{ node.rev }}">{% endif %}
   <label>Title <input name="title" value="{{ node.title if node else '' }}" required></label>
-  <label>Summary <textarea class="short" name="summary">{{ node.summary if node else '' }}</textarea></label>
-  <label>Keywords <input name="keywords" value="{{ node.keywords|join(', ') if node else '' }}" placeholder="comma separated"></label>
-  {% if node %}{{ link_rows(node.links) }}{% endif %}
+  <label>Summary <span class="xs mu">(what belongs on the page; agents read it to decide where things go)</span>
+    <textarea class="short" name="summary">{{ node.summary if node else '' }}</textarea></label>
+  {% if node %}
+  <label>Keywords <input name="keywords" value="{{ node.keywords|join(', ') }}" placeholder="comma separated"></label>
+  {{ link_rows(node.links) }}
+  {% else %}
+  <label>Text <span class="xs mu">(optional; each <code>## Heading</code> starts a section)</span><textarea name="content"></textarea></label>
+  {% endif %}
   <div class="err"></div>
-  <div class="row"><button type="submit">{{ "Save" if node else "Create node" }}</button></div>
+  <div class="row"><button type="submit">{{ "Save" if node else "Create page" }}</button></div>
 </form>
 {% endmacro %}
 
@@ -99,13 +105,26 @@
 </details>
 {% endmacro %}
 
-{% macro flag_button(item) %}
-<button class="secondary" hx-post="/ui/r/{{ item.ref }}/{{ 'unflag' if item.inject else 'flag' }}" hx-target="#msg">
-  {{ "Unflag (stop injecting)" if item.inject else "Flag (inject into every session)" }}</button>
-{% endmacro %}
-
 {% macro purge_button(ref, node="") %}
 <div class="row"><button class="danger" hx-post="/ui/r/{{ ref }}/purge" hx-vals='{"node": "{{ node }}"}'
   hx-confirm="Permanently delete this entry, its history and its links? Only for leaked secrets and legal requests."
   hx-target="#msg">Purge</button></div>
+{% endmacro %}
+
+{% macro pv(cls, label) %}{% if cls %}<span class="pv {{ cls }}"><i></i>{{ label }}</span>{% endif %}{% endmacro %}
+
+{% macro meter(pv, labels=true, legend=true) %}
+<div class="meter" role="img" aria-label="Wants {{ pv.wanted }} of {{ pv.budget }} bytes">
+  <div class="stones">
+    {% for s in pv.stones if s.size %}<div class="stone {{ s.cls }}{% if s.state != 'full' %} cut{% endif %}"
+      style="width: calc({{ pv.where(s.size) }}% - 2px)" title="{{ s.name }}: {{ s.size }} bytes
+      {%- if s.state == 'title' %}, sent as its title only{% elif s.state == 'dropped' %}, not sent{% endif %}"></div>{% endfor %}
+  </div>
+  <div class="limit" style="left: {{ pv.where(pv.budget) }}%"></div>
+</div>
+<div class="scale" aria-hidden="true"><span style="left: 0; transform: none">0</span>
+  <span class="b" style="left: {{ pv.where(pv.budget) }}%">{{ pv.budget // 1000 }} KB{% if labels %} budget{% endif %}</span>
+  <span style="left: 100%; transform: translateX(-100%)">{{ "{:g}".format(([pv.wanted, 10000]|max / 100)|round / 10) }} KB</span></div>
+{% if legend %}<div class="legend"><span><i class="stone g1"></i>Every session</span><span><i class="stone g2"></i>Rules for this area</span>
+  <span><i class="stone g3"></i>Status Now, page index, header</span><span><i class="stone cut"></i>Cut: title only or not sent</span></div>{% endif %}
 {% endmacro %}

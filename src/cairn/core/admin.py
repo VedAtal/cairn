@@ -17,6 +17,7 @@ from ..db.schema import (
     teams,
     users,
 )
+from ..gitremote import normalize
 from .access import AccessError, NotFound, Principal, Scope
 from .accounts import hash_token, password_link
 from .refs import Ref, RefError, parse
@@ -164,7 +165,8 @@ async def _team_role(conn: AsyncConnection, team_id: int, user_id: int) -> str |
 
 OPS = ("whoami", "users", "create_user", "set_user_active", "create_team", "archive_team", "unarchive_team",
        "set_team_member", "create_project", "archive_project", "unarchive_project", "set_project_member", "members",
-       "keys", "create_key", "revoke_key", "flag", "unflag", "password_link", "teams", "purge_entry", "audit", "move")
+       "keys", "create_key", "revoke_key", "flag", "unflag", "password_link", "teams", "purge_entry", "audit", "move",
+       "bind", "unbind")
 READS = ("whoami", "users", "teams", "keys", "members", "audit")
 
 
@@ -322,6 +324,16 @@ async def _run(conn: AsyncConnection, scope: Scope, alias: str, op: str, args: d
         rows = await conn.execute(select(users.c.email, table.c.role).join(users, users.c.id == table.c.user_id)
                                   .where(table.c[key] == key_id).order_by(users.c.email))
         return {"members": {r.email: r.role for r in rows}}
+    if op in ("bind", "unbind"):
+        # Binding decides which rules reach a session, so, like flagging, it is for admins.
+        page = _ref(alias, _arg(args, "ref"), "n")
+        node = await get_node(conn, scope, page.id)
+        scope.require_team_admin(scope.project_team[node.project_id])
+        remote = normalize(str(_arg(args, "remote")))
+        binds = [b for b in node.binds or [] if b != remote] + ([remote] if op == "bind" else [])
+        await conn.execute(update(nodes).where(nodes.c.id == page.id).values(binds=binds))
+        await _log(conn, node.project_id, f"n{page.id}", op, user, remote)
+        return {"ref": str(page), "binds": binds}
     ref = _ref(alias, _arg(args, "ref"), "en")
     if ref.kind == "e":
         _, node = await get_entry(conn, scope, ref.id)

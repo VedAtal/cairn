@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -76,9 +77,11 @@ def snapshot(root: Path) -> dict[str, str]:
     return {str(p.relative_to(root)): p.read_text() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def hook_output(res: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+def hook_output(res: subprocess.CompletedProcess[str], event: str = "SessionStart") -> dict[str, Any]:
+    if not res.stdout:  # a hook with nothing to add prints nothing
+        return {}
     out: dict[str, Any] = json.loads(res.stdout)  # exactly one JSON object
-    assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert out["hookSpecificOutput"]["hookEventName"] == event
     assert set(out) <= {"hookSpecificOutput", "systemMessage"}
     return out
 
@@ -121,7 +124,7 @@ async def test_stdio_relay(cli: Cli, world: World, flagged: str) -> None:
         instructions = (await session.initialize()).instructions or ""
         assert instructions.startswith("Cairn is") and f"\n\n{HEADER}" in instructions and flagged in instructions
         names = {t.name for t in (await session.list_tools()).tools}
-        assert names == {"search", "get", "map", "write", "admin", "standing_instructions"}
+        assert names == {"search", "get", "map", "write", "page", "admin", "standing_instructions"}
         whoami = await session.call_tool("admin", {"op": "whoami"})
         standing = await session.call_tool("standing_instructions", {})
     assert json.loads(whoami.content[0].text)["email"] == email("bob")  # type: ignore[union-attr]
@@ -191,6 +194,108 @@ def test_inject_remote_cache_and_rejection(cli: Cli, world: World, flagged: str)
     assert rejected["hookSpecificOutput"]["additionalContext"] == "" and not cache.exists()
 
 
+def test_prompt_hook_resends_only_changed_instructions(cli: Cli, world: World, flagged: str) -> None:
+    cli.remote(world.bob, world)
+    session = {"session_id": "s1"}
+    start = hook_output(cli("inject", "--hook", "claude-code",
+                            stdin=json.dumps({**session, "hook_event_name": "SessionStart", "source": "startup"})))
+    assert flagged in start["hookSpecificOutput"]["additionalContext"]
+
+    def hook(event: str, **given: str) -> dict[str, Any]:
+        return hook_output(cli("inject", "--hook", "claude-code",
+                               stdin=json.dumps({"hook_event_name": event, **given})), event)
+
+    marker = cli.cairn / "cache" / f"session-{hashlib.sha256(b's1').hexdigest()[:32]}"
+
+    def prompt(due: bool = True) -> dict[str, Any]:
+        if due:  # the last check is older than the interval between checks
+            os.utime(marker, (0, 0))
+        return hook("UserPromptSubmit", **session)
+
+    assert prompt(due=False) == {} and prompt() == {}
+    subagent = hook("SubagentStart", **session, agent_id="a1")["hookSpecificOutput"]["additionalContext"]
+    assert subagent.startswith("You are a subagent")
+    assert subagent.endswith(start["hookSpecificOutput"]["additionalContext"])
+    bob = Api(world.bob)
+    node = bob.node(world.billing, "cli_refresh", "CLI refresh", "Notes flagged while a session runs.")
+    added = bob.add(node, "Releases wait for the second approval", "Both approvers sign off before a release tag.")
+    Api(world.alice).admin("flag", ref=added)
+    try:
+        assert prompt(due=False) == {}
+        refreshed = prompt()["hookSpecificOutput"]["additionalContext"]
+        assert refreshed.startswith("Cairn's standing instructions changed") and str(added) in refreshed
+        assert flagged not in refreshed  # only the page that changed comes again
+        assert prompt() == {}
+    finally:
+        Api(world.alice).admin("unflag", ref=added)
+    gone = prompt()["hookSpecificOutput"]["additionalContext"]
+    assert "No longer sent: " in gone and "CLI refresh" in gone and flagged not in gone
+
+
+def test_attach_uploads_a_file_from_this_machine(cli: Cli, world: World, tmp_path: Path) -> None:
+    cli.remote(world.bob, world)
+    bob = Api(world.bob)
+    node = bob.node(world.billing, "cli_files", "Payout reports", "Monthly payout reports.")
+    (tmp_path / "march.html").write_text("<h1>March</h1><p>Payouts held: 3</p>")
+    ref = cli("attach", node, str(tmp_path / "march.html"), "--name", "March payouts").stdout.split(": ")[0]
+    [item] = bob.post("/get", {"refs": [ref]})["items"]
+    assert (item["title"], item["meta"]["mime"]) == ("March payouts", "text/html")
+    assert "Payouts held: 3" in item["body"] and "<p>" not in item["body"]
+    (tmp_path / ".env").write_text("STRIPE_KEY=x")
+    refused = cli("attach", node, str(tmp_path / ".env"), ok=False)
+    assert refused.returncode == 1 and "refused" in refused.stderr
+
+
+def test_start_hooks_each_bring_their_share_of_the_flagged_pages(cli: Cli, world: World) -> None:
+    cli.remote(world.alice, world)
+    alice = Api(world.alice)
+    rules = ["Invoices close at midnight UTC", "Payout batches settle on Fridays",
+             "Refunds above $500 need two approvals"]
+    pages = [alice.node(world.billing, f"cli_parts_{n}", f"Parts page {n}", "Flagged for the start hooks.")
+             for n in range(3)]
+    for page, rule in zip(pages, rules, strict=True):
+        alice.post("/write", {"op": "add", "node": page, "entry": {"type": "rule", "title": rule}})
+        alice.admin("flag", ref=page)
+    try:
+        parts = [hook_output(cli("inject", "--hook", "claude-code", "--part", str(i), "--parts", "4", stdin=json.dumps(
+            {"hook_event_name": "SessionStart", "session_id": "s8", "source": "startup"})), "SessionStart")
+            for i in range(4)]
+        texts = [p.get("hookSpecificOutput", {}).get("additionalContext", "") for p in parts]
+        for rule in rules:
+            assert sum(rule in t for t in texts) == 1
+    finally:
+        for page in pages:
+            alice.admin("unflag", ref=page)
+
+
+def test_tool_hooks_brief_an_area_once_and_make_subagent_writes_drafts(cli: Cli, world: World,
+                                                                        tmp_path: Path) -> None:
+    cli.remote(world.bob, world)
+    repo = tmp_path / "billing"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text('[remote "origin"]\n\turl = git@github.com:Acme/Billing.git\n')
+    (repo / "app.py").write_text("x")
+    bob = Api(world.bob)
+    node = bob.node(world.billing, "cli_area", "Billing repo", "The billing service's repo.")
+    alice = Api(world.alice)  # binding, and rules where it binds, are admin-only
+    alice.admin("bind", ref=node, remote="github.com/acme/billing")
+    alice.post("/write", {"op": "add", "node": node, "entry": {"type": "rule", "title": "Run ledger tests first"}})
+
+    def hook(event: str, **given: Any) -> dict[str, Any]:
+        res = cli("inject", "--hook", "claude-code", stdin=json.dumps(
+            {"hook_event_name": event, "session_id": "s9", "cwd": str(tmp_path), **given}))
+        out: dict[str, Any] = json.loads(res.stdout) if res.stdout else {}
+        return out
+
+    read = {"tool_name": "Read", "tool_input": {"file_path": str(repo / "app.py")}}
+    assert "Run ledger tests first" in hook("PostToolUse", **read)["hookSpecificOutput"]["additionalContext"]
+    assert hook("PostToolUse", **read) == {}
+    added = bob.add(node, "Ledger ids are UUIDv7", "Sortable by time.")
+    assert hook("PostToolUse", tool_name="mcp__cairn__write", agent_id="a1",
+                tool_response=[{"type": "text", "text": f"added: {added} (rev 1)"}]) == {}
+    assert bob.post("/get", {"refs": [added]})["items"][0]["provenance"] == "draft"
+
+
 OTHER_HOOK = {"matcher": "startup", "hooks": [{"type": "command", "command": "/usr/bin/true"}]}
 
 
@@ -220,8 +325,12 @@ def test_setup_claude(cli: Cli, world: World) -> None:
         "alwaysLoad": True}.items()
     settings = json.loads((claude / "settings.json").read_text())
     assert settings["model"] == "opus"
-    assert settings["hooks"]["SessionStart"] == [OTHER_HOOK, {"matcher": MATCHER, "hooks": [
-        {"type": "command", "command": BIN, "args": ["inject", "--hook", "claude-code"], "timeout": 15}]}]
+    hook = {"type": "command", "command": BIN, "args": ["inject", "--hook", "claude-code"], "timeout": 15}
+    starts = [hook | {"args": [*hook["args"], "--part", str(i), "--parts", "4"]} for i in range(4)]
+    assert settings["hooks"]["SessionStart"] == [OTHER_HOOK, {"matcher": MATCHER, "hooks": starts}]
+    assert settings["hooks"]["UserPromptSubmit"] == [{"hooks": [hook]}]
+    assert settings["hooks"]["SubagentStart"] == [{"hooks": starts}]
+    assert settings["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [hook]}]
     allow = settings["permissions"]["allow"]
     assert sorted(allow) == ["Bash(ls:*)", "mcp__cairn__get", "mcp__cairn__map", "mcp__cairn__search"]
     skill = (claude / "skills" / "cairn-wrapup" / "SKILL.md").read_text()

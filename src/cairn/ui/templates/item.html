@@ -1,14 +1,23 @@
 {% extends "base.html" %}
 {% import "pages_macros.html" as m %}
 {% block title %}{{ (item and item.title) or ref }} · Cairn{% endblock %}
-{% block head %}{{ m.style() }}{% endblock %}
+{% block main_class %}content{% endblock %}
+{% block crumbs %}
+{% if project and item.status == "ok" %}
+  {% if kind == "p" %}<span class="here">{{ project.name }}</span>
+  {% else %}<a href="/ui/r/{{ project.ref }}">{{ project.name }}</a>
+    {%- for n in chain %}<span class="sep">/</span>{% if kind == "n" and loop.last %}<span class="here">{{ n.title }}</span>
+    {%- else %}<a href="/ui/r/{{ n.ref }}">{{ n.title }}</a>{% endif %}{% endfor %}
+    {%- if kind == "e" %}<span class="sep">/</span><span class="here">{{ item.title }}</span>{% endif %}{% endif %}
+{% else %}<span class="here">{{ ref }}</span>{% endif %}
+{% endblock %}
 {% block content %}
 {% if error %}
-<h1><code>{{ ref }}</code></h1>
+<h1 class="h1"><code>{{ ref }}</code></h1>
 <p class="error">{{ error }}</p>
 
 {% elif item.status != "ok" %}
-<h1><code>{{ item.ref }}</code></h1>
+<h1 class="h1"><code>{{ item.ref }}</code></h1>
 <p class="muted">{{ item.tombstone or "Not found (or not visible to you)." }}</p>
 {% if item.status == "archived" and writer and "inside an archived node" not in item.tombstone %}
 <div class="row"><button hx-post="/ui/r/{{ item.ref }}/unarchive" hx-target="#msg">Unarchive</button></div>
@@ -18,90 +27,268 @@
 {% if item.status == "archived" and admin and kind == "e" %}{{ m.purge_button(item.ref) }}{% endif %}
 <div id="msg"></div>
 
-{% else %}
-{% if project %}
-<div class="crumbs">{% if kind == "p" %}{{ item.ref.split(":")[0] }} · {{ project.team }}
-  {% else %}<a href="/ui/r/{{ project.ref }}">{{ project.team }} / {{ project.name }}</a> /
-  {% if kind == "e" %}<a href="/ui/r/{{ item.node_ref }}">{{ item.path }}</a>{% else %}{{ item.path }}{% endif %}{% endif %}</div>
-{% endif %}
-<h1>{{ item.title }}</h1>
-<div class="meta row">
-  {% if kind == "e" %}<span class="badge">{{ item.type }}</span>{% endif %}
-  {% if item.inject %}<span class="badge inject" title="injected into every session">injected</span>{% endif %}
-  {% if kind == "p" and project %}<span class="badge" title="your role">{{ project.role }}</span>{% endif %}
-  <code>{{ item.ref }}</code>
-  {% if item.rev %}<span>rev {{ item.rev }}</span>{% endif %}
-  {% if item.verified_at %}<span>verified {{ item.verified_at }}</span>{% endif %}
-  {% if kind != "e" and project %}<a href="/ui/graph?project={{ project.ref }}">Graph</a>{% endif %}
+{% elif kind == "e" and item.type == "artifact" %}
+{% set meta = item.meta %}
+<div class="row" style="justify-content: space-between; align-items: flex-end">
+  <div class="stack" style="gap: 6px; min-width: 0">
+    <div class="row sm mu" style="gap: 8px"><span class="chip">{{ meta.mime or "link" }}</span><code class="ref">{{ item.ref }}</code>
+      <span>{% if meta.size %}{{ "{:,}".format(meta.size) }} bytes, {% endif %}version {{ item.rev }}</span>{{ m.pv(pv[0], pv[1]) }}</div>
+    <h1 class="h1">{{ item.title }}</h1>
+    {% if page %}<p class="lede">Attached to the page <a href="/ui/r/{{ page.ref }}">{{ page.title }}</a>.</p>{% endif %}
+  </div>
+  <div class="row" style="gap: 8px">
+    {% if meta.url and meta.url.startswith(("https://", "http://")) %}<a class="btn" href="{{ meta.url }}" rel="noopener noreferrer" target="_blank">Open original</a>{% endif %}
+    {% if file %}<a class="btn pri" href="/ui/r/{{ item.ref }}/file">Download</a>{% endif %}
+    <button class="btn" type="button" data-copy="{{ item.ref }}">Copy ref</button>
+  </div>
+</div>
+<div class="cols">
+  <div class="wide-col" style="gap: 12px">
+    {% if meta.truncated %}<div class="banner warn">The text below is
+      cut at the store's limit; download the file for all of it.</div>{% endif %}
+    <div class="paper">{% if item.body %}<pre class="src">{{ item.body }}</pre>
+      {% else %}<p class="empty">No text was extracted from this artifact.</p>{% endif %}</div>
+  </div>
+  <aside>
+    <section class="stack" style="gap: 6px" aria-label="Versions">
+      <h3 class="h3">Versions</h3>
+      <div class="list sm">{% for v in versions %}<div class="li"><span class="mono fa" style="width: 34px">r{{ v.rev }}</span>
+        <span style="flex: 1">{{ v.title }}</span><span class="fa">{{ v.at[:16] }}</span></div>{% endfor %}</div>
+      <div class="xs fa">Attaching a file with the same name to the same page adds a version.</div>
+    </section>
+    {% if page %}
+    <section class="pane stack" style="padding: 12px 14px; gap: 6px">
+      <h3 class="h3">Belongs to</h3>
+      <a href="/ui/r/{{ page.ref }}" style="font-weight: 650">{{ page.title }}</a>
+      {% if page.summary %}<span class="sm mu">{{ page.summary }}</span>{% endif %}
+    </section>
+    {% endif %}
+    {% if item.linked_from %}
+    <section class="stack" style="gap: 6px"><h3 class="h3">Cited by</h3>
+      <div class="list sm">{% for l in item.linked_from %}<a class="li" href="/ui/r/{{ l.ref }}" style="flex-direction: column; gap: 1px; align-items: stretch">
+        <span>{{ l.title }} <span class="ref">{{ l.ref }}</span></span><span class="xs mu">{{ l.reason }}</span></a>{% endfor %}</div>
+    </section>
+    {% endif %}
+    <section class="stack" style="gap: 6px"><h3 class="h3">Text index</h3>
+      <p class="sm mu" style="margin: 0">{{ "{:,}".format((item.body or "").split()|length) }} words from version {{ item.rev }}
+        are indexed, so search finds this beside notes and pages.</p>
+    </section>
+    {% if writer %}<div class="acts"><div id="msg"></div>{{ m.archive_form(item.ref) }}</div>{% endif %}
+  </aside>
 </div>
 
-{% if kind == "e" %}
-{% if item.body %}<div class="card body">{{ item.body|linkrefs }}</div>{% endif %}
+{% elif kind == "e" %}
+{% set days = item.verified_at|age %}
+<div class="row" style="justify-content: space-between; align-items: flex-end">
+  <div class="stack" style="gap: 8px; min-width: 0">
+    <div class="row sm mu meta" style="gap: 8px; margin: 0">
+      <span class="badge">{{ m.LABELS.get(item.type, item.type).split(":")[0] }}</span>
+      <code>{{ item.ref }}</code>{% if item.rev %}<span>rev {{ item.rev }}</span>{% endif %}
+      {%- if item.provenance in ("reviewed", "unreviewed") %}{{ m.pv(pv[0], pv[1]) }}{% endif %}
+    </div>
+    <h1 class="h1">{{ item.title }}</h1>
+    <div class="tags">
+      {%- if item.inject %}<span class="tag every" title="Every session starts with this">Every session</span>{% endif %}
+      {%- if chain %}{% set n = chain[-1] %}{{ m.page_badges(n.inject, n.binds if item.type in ("rule", "status") else [], n.title) }}{% endif %}
+      {%- if item.type == "rule" %}{{ m.rule_badges(item.meta.audience, item.meta.actions) }}{% endif %}
+      {%- if item.type == "status" %}<span class="tag who">{{ m.STATES[item.meta.state] }}</span>{% endif %}
+      {{- m.rule_badges(none, [], item.provenance) }}
+    </div>
+  </div>
+  <div class="row" style="gap: 8px">
+    <button class="btn" type="button" data-copy="{{ item.ref }}">Copy ref</button>
+    {% if writer %}<a class="btn pri" href="#edit-entry" data-key="e">Edit <span class="kbd">e</span></a>{% endif %}
+  </div>
+</div>
+<div id="msg"></div>
+{% if item.provenance == "draft" %}
+<div class="stale row" style="justify-content: space-between">
+  <span>A subagent added this as a draft: search and sessions skip it until someone promotes it.</span>
+  {% if writer %}<button class="btn pri" hx-post="/ui/r/{{ item.ref }}/promote" hx-target="#msg">Promote</button>{% endif %}
+</div>
+{% endif %}
+<div class="row {{ 'stale' if days > 60 else 'sm mu' }}" style="justify-content: space-between">
+  <span>Still true? Last checked {{ "today" if days == 0 else "yesterday" if days == 1 else item.verified_at ~ ", " ~ days ~ " days ago" }}.
+    {%- if days > 60 %} Agents re-check facts this old before relying on them.{% endif %}</span>
+  {% if writer %}<button class="{{ 'btn pri' if days > 60 else 'btn' }}" hx-post="/ui/r/{{ item.ref }}/verify" hx-target="#msg"
+    title="Records that you checked this and it still holds">Yes, still true</button>{% endif %}
+</div>
+{% if item.body %}<div class="card {{ 'prose' if item.type == 'section' else 'body' }}">
+  {{- item.body|markdown if item.type == "section" else item.body|linkrefs }}</div>{% endif %}
 {% if item.keywords %}<p>{% for k in item.keywords %}<span class="kw">{{ k }}</span>{% endfor %}</p>{% endif %}
 {{ m.links(item) }}
-<h2>History</h2>
-<div id="history"><button class="link" hx-get="/ui/r/{{ item.ref }}/history" hx-target="#history">Show revisions</button></div>
+<section><h2 class="h2">History</h2>
+<div id="history"><button class="link" hx-get="/ui/r/{{ item.ref }}/history" hx-target="#history">Show revisions</button></div></section>
 {% if writer %}
-<h2>Actions</h2>
-<div class="acts">
-  <div class="row">
-    <button class="secondary" hx-post="/ui/r/{{ item.ref }}/verify" hx-target="#msg">Mark verified</button>
-    {% if admin %}{{ m.flag_button(item) }}{% endif %}
-  </div>
-  <div id="msg"></div>
-  <details class="act"><summary>Edit</summary>{{ m.entry_form("/ui/r/" ~ item.ref ~ "/edit", types, item) }}</details>
+<section class="acts"><h2 class="h2">Change it</h2>
+  <details class="act" id="edit-entry"><summary>Edit</summary>{{ m.entry_form("/ui/r/" ~ item.ref ~ "/edit", types, item) }}</details>
   {% if project %}
   <details class="act"><summary hx-get="/ui/r/{{ item.ref }}/move?project={{ project.ref }}&amp;node={{ item.node_ref }}"
-    hx-target="#move" hx-trigger="click once">Move to another node</summary><div id="move"></div></details>
+    hx-target="#move" hx-trigger="click once">Move to another page</summary><div id="move"></div></details>
   {% endif %}
+  {% if admin %}<div class="row">{{ m.flag_button(item) }}</div>{% endif %}
   {{ m.archive_form(item.ref) }}
   {% if admin %}{{ m.purge_button(item.ref, item.node_ref) }}{% endif %}
-</div>
+</section>
 {% endif %}
 
 {% elif kind == "n" %}
-{% if item.summary %}<p class="body">{{ item.summary|linkrefs }}</p>{% endif %}
-{% if item.keywords %}<p>{% for k in item.keywords %}<span class="kw">{{ k }}</span>{% endfor %}</p>{% endif %}
-<h2>Children <span class="count">{{ item.children|length }}</span></h2>
-{% if item.children %}
-<ul class="list">
-  {% for c in item.children %}
-  <li><a href="/ui/r/{{ c.ref }}">{{ c.title }}</a>{% if c.summary %}<span class="muted small"> — {{ c.summary }}</span>{% endif %}</li>
-  {% endfor %}
-</ul>
-{% else %}<p class="muted small">No child nodes.</p>{% endif %}
-<h2>Entries <span class="count">{{ item.counts.entries }}</span></h2>
-{% if item.entries %}
-<ul class="list">
-  {% for e in item.entries %}
-  <li><span class="badge">{{ e.type }}</span> <a href="/ui/r/{{ e.ref }}">{{ e.title }}</a> <code class="muted">{{ e.ref }}</code></li>
-  {% endfor %}
-</ul>
-{% if item.counts.entries > item.entries|length %}
-<p class="muted small">{{ item.counts.entries - item.entries|length }} more; <a href="/ui/search">search</a> to find them.</p>
-{% endif %}
-{% else %}<p class="muted small">No entries here yet.</p>{% endif %}
-{{ m.links(item) }}
-{% if writer %}
-<h2>Actions</h2>
-<div class="acts">
-  {% if admin %}<div class="row">{{ m.flag_button(item) }}</div>{% endif %}
-  <div id="msg"></div>
-  <details class="act"><summary>Add entry</summary>{{ m.entry_form("/ui/r/" ~ item.ref ~ "/add", types) }}</details>
-  <details class="act"><summary>New child node</summary>{{ m.node_form("/ui/r/" ~ item.ref ~ "/node") }}</details>
-  <details class="act"><summary>Edit node</summary>{{ m.node_form("/ui/r/" ~ item.ref ~ "/update-node", item) }}</details>
-  {{ m.archive_form(item.ref) }}
+{% set sections = item.entries|selectattr("type", "eq", "section")|list %}
+{% set status = item.entries|selectattr("type", "eq", "status")|list %}
+{% set rules = item.entries|selectattr("type", "eq", "rule")|list %}
+{% set artifacts = item.entries|selectattr("type", "eq", "artifact")|list %}
+{% set notes = item.entries|rejectattr("type", "in", ["section", "status", "rule", "artifact"])|list %}
+<div class="row" style="justify-content: space-between; align-items: flex-end">
+  <div class="stack" style="gap: 8px; min-width: 0">
+    <div class="row sm mu" style="gap: 8px"><span class="chip">Page</span>
+      <code class="ref">{{ item.ref }}</code>{% if item.rev %}<span>revision {{ item.rev }}</span>{% endif %}</div>
+    <h1 class="h1">{{ item.title }}</h1>
+    <div class="tags">{{ m.page_badges(item.inject, item.binds) }}</div>
+    {% if item.summary %}<p class="lede">{{ item.summary|linkrefs }}</p>{% endif %}
+    {% if item.keywords %}<p style="margin: 0">{% for k in item.keywords %}<span class="kw">{{ k }}</span>{% endfor %}</p>{% endif %}
+  </div>
+  <div class="row" style="gap: 8px">
+    {% if project %}<a class="btn" href="/ui/graph?project={{ project.ref }}">Graph</a>{% endif %}
+    <button class="btn" type="button" data-copy="{{ item.ref }}">Copy ref</button>
+    {% if writer %}<a class="btn" href="#new-page">New page</a>
+    <a class="btn pri" href="#edit-page" data-key="e">Edit <span class="kbd">e</span></a>{% endif %}
+  </div>
 </div>
-{% endif %}
+<div id="msg"></div>
+
+<div class="cols" style="gap: 32px">
+  {% if sections|length > 1 or (sections and status) %}
+  <nav class="ol" aria-label="Outline">
+    <div class="xs fa" style="padding: 0 0 6px 12px; font-weight: 650">Outline</div>
+    {% for s in sections %}<a href="#{{ s.ref }}">{{ s.title }}</a>{% endfor %}
+    {% if status %}<a href="#status">Status</a>{% endif %}
+  </nav>
+  {% endif %}
+
+  <div class="wide-col" style="gap: 26px">
+    {% if sections %}
+    <article class="prose">
+      {% for s in sections %}<section id="{{ s.ref }}">
+        <h2>{{ s.title }}{% if writer %}<a class="edit" href="/ui/r/{{ s.ref }}#edit-entry">Edit</a>{% endif %}</h2>
+        {% if bodies[s.ref] %}{{ bodies[s.ref].body|markdown }}{% endif %}</section>{% endfor %}
+    </article>
+    {% endif %}
+    {% if status %}
+    <div id="status" class="stack" style="gap: 26px">
+      {% for state, name in m.STATES.items() %}{% set name = "Recently done" if state == "done" else name %}
+      {% set rows = status|selectattr("state", "eq", state)|list %}
+      {% if rows %}
+      <section aria-label="{{ name }}">
+        <h2 class="h2" style="{{ 'font-size: 20px; ' if state == 'now' }}margin-bottom: 4px">{{ name }}</h2>
+        <div class="{{ 'nowbox' if state == 'now' }}">
+          {% for it in rows %}<div class="item">
+            <a href="/ui/r/{{ it.ref }}" style="flex: 1; min-width: 0; color: var(--ink); font-size: {{ '15px' if state == 'now' else '14px' }}">{{ it.title }}</a>
+            {% if it.draft %}{{ m.rule_badges(none, [], "draft") }}{% endif %}
+            {% if writer and state != "done" %}<button class="done-btn" hx-post="/ui/r/{{ it.ref }}/status" hx-vals='{"state": "done"}'
+              hx-target="#msg" title="Move to Recently done">Done</button>{% endif %}
+          </div>{% endfor %}
+        </div>
+      </section>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% for heading, rows in [("Rules", rules), ("Notes", notes)] if rows %}
+    <section aria-label="{{ heading }}">
+      <h2 class="h2" style="margin-bottom: 4px">{{ heading }} <span class="fa" style="font-weight: 400">{{ rows|length }}</span></h2>
+      <div class="list">
+        {% for e in rows %}{% set full = bodies.get(e.ref) %}
+        <div class="li" style="flex-direction: column; align-items: stretch; gap: 4px; padding: 10px 0">
+          <span class="row" style="gap: 8px; align-items: baseline">
+            {% if e.type != "rule" %}<span class="ty {{ e.type }}">{{ e.type|replace("_", " ") }}</span>{% endif %}
+            <a href="/ui/r/{{ e.ref }}" style="flex: 1; color: var(--ink); font-weight: 600">{{ e.title }}</a>
+            <span class="ref">{{ e.ref }}</span></span>
+          {% if full %}<span class="tags">{{ m.rule_badges(full.meta.audience, full.meta.actions, full.provenance) }}</span>
+          {% if full.body %}<div class="sm mu prose">{{ full.body|markdown }}</div>{% endif %}
+          {% elif e.draft %}<span class="tags">{{ m.rule_badges(none, [], "draft") }}</span>{% endif %}
+        </div>{% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+    {% if not sections and not status and not rules and not notes %}<p class="empty">This page has nothing on it yet.
+      {%- if writer %} Add a rule, note, status line or section below, or ask a session to write the page.{% endif %}</p>{% endif %}
+
+    {% if writer %}
+    <section class="acts">
+      <h2 class="h2">Change this page</h2>
+      <details class="act" id="add-entry"><summary>Add a rule, note, status line or section</summary>{{ m.entry_form("/ui/r/" ~ item.ref ~ "/add", types + ("section",)) }}</details>
+      <details class="act" id="new-page"><summary>New page under this one</summary>{{ m.page_form("/ui/r/" ~ item.ref ~ "/page") }}</details>
+      <details class="act" id="edit-page"><summary>Edit title, summary and links</summary>{{ m.page_form("/ui/r/" ~ item.ref ~ "/update-node", item) }}</details>
+      {{ m.archive_form(item.ref) }}
+    </section>
+    {% endif %}
+  </div>
+
+  <aside class="side">
+    <section class="pane stack" style="padding: 12px 14px; gap: 8px" aria-label="Who gets this page">
+      <h3>Who gets this page</h3>
+      <p class="sm mu" style="margin: 0">{% if item.inject %}Every session starts with this page and what is on it. Pages
+        beneath it are sent only if sent themselves.{% else %}Not sent to every session; search finds it.{% endif %}</p>
+      {% if admin %}{{ m.flag_button(item, "#reach-err") }}{% endif %}
+      <p class="sm mu" style="margin: 0">{% if item.binds %}Sessions working in {{ "this repo" if item.binds|length == 1 else "these repos" }}
+        start with its rules, its Now and a list of its pages: <a href="/ui?area={{ item.ref }}">preview their briefing</a>.
+        {%- else %}Bind it to a repo and sessions working there start with its rules, its Now and its pages.{% endif %}</p>
+      {% for b in item.binds %}<div class="row" style="gap: 8px"><span class="tag bound">{{ b }}</span>
+        {% if admin %}<button class="link" hx-post="/ui/r/{{ item.ref }}/unbind" hx-vals='{{ {"remote": b}|tojson }}' hx-target="#reach-err">Unbind</button>{% endif %}</div>{% endfor %}
+      {% if admin %}<form class="row" style="gap: 6px" hx-post="/ui/r/{{ item.ref }}/bind" hx-target="#reach-err">
+        <input class="grow" name="remote" required placeholder="Repo's git URL, like git@github.com:acme/app.git" aria-label="Repo to bind">
+        <button class="secondary" type="submit">Bind</button></form>
+      {% elif not item.binds and not item.inject %}<p class="xs fa" style="margin: 0">A team admin can send it to every session or bind it to a repo.</p>{% endif %}
+      <div id="reach-err"></div>
+    </section>
+    {% for heading, rows in [("Pages", item.children), ("Artifacts", artifacts)] if rows %}
+    <section>
+      <h3><span>{{ heading }}</span><span class="fa" style="font-weight: 400">{{ rows|length }}</span></h3>
+      <div class="list">
+        {% for e in rows %}{% set full = bodies.get(e.ref) if e.type == "rule" else none %}
+        <a class="li" href="/ui/r/{{ e.ref }}" style="padding: 6px 0; flex-direction: column; gap: 3px; align-items: stretch">
+          {% if e.type and e.type != "rule" %}<span class="row" style="gap: 8px"><span class="ty {{ e.type }}">{{ e.type|replace("_", " ") }}</span>
+            <span class="ref" style="margin-left: auto">{{ e.ref }}</span></span>{% endif %}
+          <span class="sm">{{ e.title }}</span>{% if e.summary %}<span class="xs mu">{{ e.summary }}</span>{% endif %}
+          {% if full %}<span class="tags">{{ m.rule_badges(full.meta.audience, full.meta.actions, full.provenance) }}</span>
+          {% elif e.draft %}<span class="tags">{{ m.rule_badges(none, [], "draft") }}</span>{% endif %}</a>{% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+    {% if item.counts.entries > item.entries|length %}
+    <p class="muted small">{{ item.counts.entries - item.entries|length }} more; <a href="/ui/search">search</a> to find them.</p>
+    {% endif %}
+    {% for heading, rows in [("Links to", item.links), ("Linked from", item.linked_from)] if rows %}
+    <section>
+      <h3><span>{{ heading }}</span><span class="fa" style="font-weight: 400">{{ rows|length }}</span></h3>
+      <div class="list sm">{% for l in rows %}<div class="li" style="flex-direction: column; gap: 1px; align-items: stretch">
+        <a href="/ui/r/{{ l.ref }}">{{ l.title }}</a><span class="xs mu">{{ l.reason|linkrefs }}</span></div>{% endfor %}</div>
+    </section>
+    {% endfor %}
+  </aside>
+</div>
 
 {% else %}
-<h2>Nodes</h2>
+<div class="row" style="justify-content: space-between; align-items: flex-end">
+  <div class="stack" style="gap: 6px">
+    <div class="row sm mu" style="gap: 8px"><span class="chip">Project</span>{% if project %}<span>{{ project.team }} team, your role: {{ project.role }}</span>{% endif %}<code class="ref">{{ item.ref }}</code></div>
+    <h1 class="h1">{{ item.title }}</h1>
+  </div>
+  <div class="row" style="gap: 8px">
+    {% if project %}<a class="btn" href="/ui/graph?project={{ project.ref }}">Graph</a>{% endif %}
+    <a class="btn" href="/ui/projects/new">New project</a>
+    {% if writer %}<a class="btn pri" href="#new-page">New page</a>{% endif %}
+  </div>
+</div>
+<div id="msg"></div>
+<section class="stack" style="gap: 8px">
+<h2 class="h2">Pages</h2>
 {% if project and project.nodes %}{{ m.tree(project.nodes) }}
-{% else %}<p class="muted small">No nodes yet.{% if writer %} Create the first one below.{% endif %}</p>{% endif %}
+{% else %}<p class="muted small">No pages yet.{% if writer %} Create the first one below; agents can then place
+  notes and rules on it.{% endif %}</p>{% endif %}
+</section>
 {% if writer %}
-<h2>Actions</h2>
-<details class="act"><summary>New top-level node</summary>{{ m.node_form("/ui/r/" ~ item.ref ~ "/node") }}</details>
-{% endif %}
+<details class="act" id="new-page"><summary>New page</summary>{{ m.page_form("/ui/r/" ~ item.ref ~ "/page") }}</details>
 {% endif %}
 {% endif %}
 {% endblock %}

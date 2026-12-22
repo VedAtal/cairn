@@ -77,8 +77,8 @@ def test_injected_content_is_admin_only(world: World) -> None:
               "entry": {"body": "Settlement moves to T+1 for domestic payouts from next quarter."}}
     assert bob.post("/write", update, status=403)["code"] == "inject_locked"
     assert bob.post("/write", {"op": "archive", "ref": ref}, status=403)["code"] == "inject_locked"
-    assert bob.add(child, "Payout FX uses the mid-market rate at cut-off", "Rate snapshot at 16:00 UTC.",
-                   status=403)["code"] == "inject_locked"
+    fx = bob.add(child, "Payout FX uses the mid-market rate at cut-off", "Rate snapshot at 16:00 UTC.")
+    assert fx not in alice.post("/inject", {})["text"]  # a flag covers its own page, not the pages beneath it
     assert alice.post("/write", update)["rev"] == 2
 
     for key in (world.bob, world.dave, world.alice):

@@ -106,6 +106,8 @@ nodes = Table(
     Column("keywords", JSON, nullable=False, default=list),
     Column("rev", Integer, nullable=False, default=1),
     Column("inject", Boolean, nullable=False, default=False),
+    # Normalized git remotes ("github.com/acme/billing"): a session working in one is in this page's area.
+    Column("binds", JSON, nullable=False, default=list),
     Column("created_at", TS, nullable=False),
     Column("created_by", ID, nullable=False),
     Column("updated_at", TS, nullable=False),
@@ -138,6 +140,11 @@ entries = Table(
     Column("updated_by", ID, nullable=False),
     Column("verified_at", TS, nullable=False),
     Column("verified_by", ID, nullable=False),
+    # Per type: a rule's audience and actions, a section's position, a status item's state, an artifact's file.
+    Column("meta", JSON),
+    Column("draft", Boolean, nullable=False, default=False),
+    Column("reviewed_at", TS),
+    Column("reviewed_by", ID),
     Column("archived_at", TS),
     Column("archived_by", ID),
     Column("archive_reason", Text),
@@ -158,6 +165,7 @@ entry_revisions = Table(
     Column("title", String(160), nullable=False),
     Column("body", Text, nullable=False),
     Column("keywords", JSON, nullable=False),
+    Column("meta", JSON),
     Column("by", ID, nullable=False),
     Column("at", TS, nullable=False),
 )
@@ -182,7 +190,10 @@ change_log = Table(
     Column("by", ID, nullable=False),
     Column("at", TS, nullable=False),
     Column("summary", Text, nullable=False),
+    Column("session", String(64)),
+    Column("agent", String(64)),
     Index(None, "project_id", "seq"),
+    Index(None, "session"),
     Index(None, "by", "at"),
     sqlite_autoincrement=True,
 )

@@ -10,10 +10,20 @@ services:
       interval: 2s
       retries: 30
 
+  s3:  # stands in for a hosted store's bucket
+    image: adobe/s3mock:latest
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: cairn
+
   server:
     build: {context: ., target: server}
     environment:
       CAIRN_DB__URL: postgresql://cairn:cairn@postgres:5432/cairn
+      CAIRN_BLOBS__BUCKET: cairn
+      CAIRN_BLOBS__ENDPOINT_URL: http://s3:9090
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
       CAIRN_STORE_ALIAS: ${CAIRN_STORE_ALIAS:-acme}
       CAIRN_SETUP_TOKEN: ${CAIRN_SETUP_TOKEN:-compose-setup-token}
     ports: ["8000:8000"]
@@ -24,6 +34,7 @@ services:
       retries: 30
     depends_on:
       postgres: {condition: service_healthy}
+      s3: {condition: service_started}
 
   test:
     build: {context: ., target: test}

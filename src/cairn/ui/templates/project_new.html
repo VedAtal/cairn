@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}New project · Cairn{% endblock %}
+{% block content %}
+<h1>New project</h1>
+<p class="lede" style="margin-bottom: 16px">A project holds pages. Its team decides who can read and write it, so put
+  work you share with a team in that team's project, and your own in your personal team's.</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if teams %}
+<form class="stack card" method="post" action="/ui/projects/new" style="max-width: 520px">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Name <input name="name" value="{{ f.name or '' }}" required autofocus placeholder="Triangle"></label>
+  <label>Team <select name="team">
+    {% for store, t in teams %}<option value="{{ store }}/{{ t.slug }}"{% if f.team == store ~ "/" ~ t.slug %} selected{% endif %}>{{ t.name or t.slug }}{% if stores|length > 1 %} ({{ store }}){% endif %}</option>{% endfor %}
+  </select></label>
+  <div class="row"><button type="submit">Create project</button></div>
+</form>
+{% else %}
+<p class="empty">Only a team's admins can add its projects, and you don't admin a team here. Ask an admin, or create a
+  team on the <a href="/ui/admin">Admin</a> page if you run this server.</p>
+{% endif %}
+{% endblock %}

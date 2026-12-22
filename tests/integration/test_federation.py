@@ -63,7 +63,7 @@ def test_search_map_inject_merge(world: World, local: Local, seeded: dict[str, s
     assert [p["ref"] for p in stores[1]["projects"]] == [world.billing]
 
     text = me.post("/inject", {})["text"]
-    assert "\n## me\n" in text and f"\n## {world.alias} · platform\n" in text
+    assert "\n## me · " in text and f"\n## {world.alias} · platform · " in text  # a group per flagged page
     assert seeded["me"] in text and seeded["remote"] in text
 
 
@@ -103,3 +103,24 @@ def test_local_home_layout(local: Local) -> None:
     home: Path = local.home
     assert (home / "cairn.db").exists()
     assert (home / "run" / "token").stat().st_mode & 0o777 == 0o600
+
+
+def test_listing_pages_through_every_store_in_turn(world: World, local: Local, seeded: dict[str, str]) -> None:
+    me = Api(local.token, local.url)
+    kind = me.post("/get", {"refs": [seeded["me"]]})["items"][0]["type"]
+    first = me.post("/search", {"types": [kind], "limit": 50})
+    refs = [e["ref"] for e in first["listed"]]
+    assert first["mode"] == "list" and seeded["me"] in refs
+    assert refs == sorted(refs, key=lambda r: not r.startswith("me:"))  # the personal store's come first
+    mine = sum(r.startswith("me:") for r in refs)
+    after = me.post("/search", {"types": [kind], "limit": 1, "offset": mine})  # the offset carries into the team store
+    assert after["listed"][0]["ref"].startswith(f"{world.alias}:") and after["total"] == first["total"]
+
+
+def test_start_hooks_send_every_stores_flagged_entries_once(local: Local, seeded: dict[str, str]) -> None:
+    me = Api(local.token, local.url)
+    big = me.node("me:p1", "payouts", "Payouts", "Personal notes on payouts.")  # the biggest page fills hook 1
+    me.admin("flag", ref=me.add(big, "Payout batches close at 17:00 UTC", "Later payouts wait a day. " * 50))
+    texts = [me.post("/inject", {"part": i, "parts": 4})["text"] for i in range(4)]
+    for ref in (seeded["me"], seeded["remote"]):  # the local server alone splits the stores' pages into parts
+        assert sum(f" {ref} (" in t for t in texts) == 1, ref
