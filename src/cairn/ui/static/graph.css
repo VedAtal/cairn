@@ -1,0 +1,60 @@
+/* n is a node's type; core is the grey that branches share near the trunk */
+.graph {
+  --n-core: light-dark(#A9AFAE, #969A9E);
+  --n-rule: light-dark(#C09C3E, #DCC89C); --n-decision: light-dark(#5D82C4, #86A3CC);
+  --n-gotcha: light-dark(#D08436, #D79C58); --n-section: light-dark(#4A9A7A, #7DB295);
+  --n-status: light-dark(#CC654C, #CF7D69); --n-reference: light-dark(#8F6EBC, #A890C6);
+  --n-open_question: light-dark(#C6689A, #CC8CAC); --n-general: light-dark(#718CA2, #93A8B6);
+  --n-artifact: light-dark(#889E3E, #AEBD80); --n-page: light-dark(#F8F9F6, #C6CCD2);
+  --n-project: light-dark(#F8F9F6, #F1F0EA);
+  display: flex; flex-direction: column; height: 100%; min-width: 0;
+}
+
+.graph-bar { gap: 8px; padding: 9px 0; min-height: 50px; }
+.graph-bar .ib:disabled { opacity: .35; cursor: default; }
+.graph-bar .crumbs { flex: 0 1 auto; margin: 0 6px; }
+.graph-note { margin-left: auto; }
+.graph-bar input[type=search] { width: 190px; }
+.graph-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--sf); }
+.graph-stage > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.graph-stage canvas { cursor: grab; touch-action: pan-y; }
+.graph-stage canvas:focus-visible { outline-offset: -3px; }
+.graph-names, .graph-lines { pointer-events: none; }
+.graph-names { overflow: hidden; }
+.graph-names a { position: absolute; left: 0; top: 0; font-size: 12.5px; line-height: 20px; white-space: nowrap;
+                 color: color-mix(in srgb, var(--ink) 88%, var(--sf)); opacity: 0; visibility: hidden;
+                 transition: opacity .22s;
+                 text-shadow: 0 0 3px var(--sf), 0 0 5px var(--sf), 0 0 9px var(--sf); }
+.graph-names .shown { visibility: visible; pointer-events: auto; }
+.graph-names a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.graph-names [data-kind="page"] { font-size: 13px; }
+.graph-names :is([data-kind="project"], [data-kind="here"]) { font-size: 16px;
+                                                              font-weight: 650; letter-spacing: -.01em;
+                                                              color: var(--ink); }
+.graph-names small { margin-left: 7px; font: 400 12px system-ui, sans-serif; letter-spacing: 0; color: var(--mu); }
+.graph-lines path { fill: none; stroke: color-mix(in srgb, var(--ink) 26%, transparent); }
+.graph-lines .on { stroke: var(--ink); }
+.graph-foot { gap: 8px 28px; padding: 10px 0 2px; font-size: 12.5px; color: var(--mu); }
+.graph-types { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.graph-types button { background: none; border: 0; padding: 2px 0; gap: 6px; font-size: 12.5px; font-weight: 450;
+                      color: var(--mu); }
+.graph-types button:hover { color: var(--ink); }
+.graph-types button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--tone);
+                              box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 22%, transparent); }
+.graph-types [aria-pressed="false"] { text-decoration: line-through; opacity: .5; }
+.graph-time { flex: 1 1 560px; display: flex; align-items: flex-end; gap: 14px; }
+.graph-time output { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.graph-bars { position: relative; flex: 1; height: 26px; display: flex; align-items: flex-end;
+              gap: min(2px, .14vw); }
+.graph-bars:focus-within { outline: 2px solid var(--ac); outline-offset: 4px; border-radius: 3px; }
+.graph-bars span { flex: 1; min-height: 2px; background: var(--s2); border-radius: 1px; }
+.graph-bars .later { opacity: .3; }
+.graph-bars i { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 2px;
+                background: var(--ink); }
+.graph-bars input { position: absolute; inset: -4px 0; width: 100%; height: auto; margin: 0; opacity: 0;
+                    cursor: ew-resize; }
+.graph-alert { margin: 12px 20px 0; }
+.graph-empty { padding: 32px 20px; max-width: 640px; }
+main.wide .graph-bar { padding: 9px 20px; background: var(--sf); border-bottom: 1px solid var(--rule); }
+main.wide .graph-foot { padding: 11px 20px; background: var(--sf); border-top: 1px solid var(--rule); }
+.pane .graph-stage { border-radius: 8px; }

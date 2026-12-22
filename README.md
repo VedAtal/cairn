@@ -21,8 +21,8 @@ session leave it richer for the next one, so agents build up the same tribal kno
   users, API keys and roles.
 - **Federation:** with both set up, agents see one MCP server. Search merges your store and your team's into one
   ranked list, and writes go to whichever store you name.
-- **UI:** a web UI for both stores: browse, search, edit, archive, the change feed, admin pages, and a graph of each
-  project. `cairn ui` opens it logged in.
+- **UI:** a web UI for both stores: browse, search, edit, archive, the change feed, admin pages, and the whole
+  store as a tree you can move through. `cairn ui` opens it logged in.
 - **Inject on startup:** admins flag nodes or entries, and every new agent session starts with them as standing
   instructions. Acts like a team-wide AGENTS.md to enforce practices.
 - **Structure:** everything lives in one tree, and access is granted per project:

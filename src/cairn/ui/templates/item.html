@@ -148,7 +148,7 @@
     {% if item.keywords %}<p style="margin: 0">{% for k in item.keywords %}<span class="kw">{{ k }}</span>{% endfor %}</p>{% endif %}
   </div>
   <div class="row" style="gap: 8px">
-    {% if project %}<a class="btn" href="/ui/graph?project={{ project.ref }}">Graph</a>{% endif %}
+    {% if project %}<a class="btn" href="/ui/graph#{{ item.ref }}">See in tree</a>{% endif %}
     <button class="btn" type="button" data-copy="{{ item.ref }}">Copy ref</button>
     {% if writer %}<a class="btn" href="#new-page">New page</a>
     <a class="btn pri" href="#edit-page" data-key="e">Edit <span class="kbd">e</span></a>{% endif %}
@@ -275,7 +275,7 @@
     <h1 class="h1">{{ item.title }}</h1>
   </div>
   <div class="row" style="gap: 8px">
-    {% if project %}<a class="btn" href="/ui/graph?project={{ project.ref }}">Graph</a>{% endif %}
+    {% if project %}<a class="btn" href="/ui/graph#{{ item.ref }}">See in tree</a>{% endif %}
     <a class="btn" href="/ui/projects/new">New project</a>
     {% if writer %}<a class="btn pri" href="#new-page">New page</a>{% endif %}
   </div>

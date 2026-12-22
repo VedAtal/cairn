@@ -1,0 +1,21 @@
+<div class="graph-bar row">
+  <button class="ib" type="button" data-go="-1" aria-label="Back in the tree" disabled><svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 3.5 5.5 9l5.5 5.5"></path></svg></button>
+  <button class="ib" type="button" data-go="1" aria-label="Forward in the tree" disabled><svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5 12.5 9 7 14.5"></path></svg></button>
+  <nav class="crumbs" aria-label="Place in the tree"></nav>
+  <a class="btn" data-open hidden>Open page</a>
+  <span class="graph-note muted small" role="status">Loading…</span>
+  <input type="search" placeholder="Highlight by title" aria-label="Highlight by title" autocomplete="off">
+</div>
+<div class="graph-stage">
+  <canvas tabindex="0" role="application" aria-label="Everything you can read, as a tree. Right goes deeper, Left goes back out, Up and Down move between neighbours, Enter opens the page."></canvas>
+  <svg class="graph-lines" aria-hidden="true"></svg>
+  <div class="graph-names"></div>
+</div>
+<div class="graph-foot row">
+  <div class="graph-types" role="group" aria-label="Types shown"></div>
+  <div class="graph-time" hidden>
+    <button class="link" type="button" data-replay>Replay</button>
+    <div class="graph-bars"><input type="range" min="0" value="0" aria-label="Show the store as it was"></div>
+    <output></output>
+  </div>
+</div>

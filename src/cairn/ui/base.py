@@ -22,7 +22,7 @@ from ..models import GetRequest, Item, MapNode, MapRequest
 from .prose import REF, highlight, markdown
 
 HERE = Path(__file__).parent
-# Content hash in asset URLs, so browsers refetch after an upgrade instead of running stale JS and CSS.
+# Content hash in asset paths, modules' imports included, so an upgrade never leaves a browser on stale files.
 ASSETS = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((HERE / "static").iterdir()))).hexdigest()[:12]
 templates = Jinja2Templates(directory=HERE / "templates")
 router = APIRouter(prefix="/ui")
@@ -122,7 +122,7 @@ def mark(provenance: str | None) -> tuple[str, str]:
 
 def render(request: Request, template: str, status: int = 200, **ctx: Any) -> HTMLResponse:
     state = request.app.state
-    ctx |= {"assets": ASSETS, "local": state.settings.mode == "local", "path": request.url.path,
+    ctx |= {"assets": f"/ui/static/{ASSETS}", "local": state.settings.mode == "local", "path": request.url.path,
             "stores": [s.alias for s in state.federation.stores], "csrf": getattr(request.state, "csrf", ""),
             "flash": FLASH.get(request.query_params.get("done", ""))}
     if principal := getattr(request.state, "principal", None):

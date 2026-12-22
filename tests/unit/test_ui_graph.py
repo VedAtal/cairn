@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from tests.conftest import UI
@@ -27,59 +28,36 @@ async def seed(ui: UI) -> tuple[str, str, str]:
     return project, billing, hooks
 
 
-async def test_graph_json_has_parents_and_folded_links(hosted_ui: UI) -> None:
+async def test_graph_json_holds_everything_readable(hosted_ui: UI) -> None:
     project, billing, hooks = await seed(hosted_ui)
     await hosted_ui.login()
-    resp = await hosted_ui.client.get(f"/ui/graph.json?project={project}")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert [(n["ref"], n["title"], n["parent"], n["entries"], n["inject"]) for n in data["nodes"]] == [
-        (billing, "Billing", None, 1, False), (hooks, "Webhooks", billing, 1, False)]
-    assert data["edges"] == [{"source": hooks, "target": billing, "count": 1, "reasons": ["numbers in payloads"]}]
-    bad = await hosted_ui.client.get("/ui/graph.json?project=nope")
-    assert bad.status_code == 400 and bad.json()["error"]
+    data = (await hosted_ui.client.get("/ui/graph.json")).json()
+    nodes = {n["ref"]: n for n in data["nodes"]}
+    assert (nodes[project]["parent"], nodes[billing]["parent"], nodes[hooks]["parent"]) == (None, project, billing)
+    [link] = data["edges"]
+    assert (link["kind"], link["reasons"]) == ("link", ["numbers in payloads"])
+    assert (nodes[link["source"]]["parent"], nodes[link["target"]]["parent"]) == (hooks, billing)
 
 
-async def test_graph_page_has_project_selector(hosted_ui: UI) -> None:
-    project, _, _ = await seed(hosted_ui)
-    await hosted_ui.login()
-    first = await hosted_ui.client.get("/ui/graph")
-    assert first.status_code == 200 and 'id="graph-project"' in first.text and "eng / Alpha" in first.text
-    assert '<option value="all" selected>Everything</option>' in first.text and 'data-project="all"' in first.text
-    assert "cytoscape.min.js" in first.text
-    everything = (await hosted_ui.client.get("/ui/graph.json?project=all")).json()["nodes"]
-    roots = {n["ref"] for n in everything if n["parent"] is None}
-    assert project in roots and all(n["parent"] for n in everything if n["ref"] not in roots)
-    page = await hosted_ui.client.get(f"/ui/graph?project={project}")
-    assert f'<option value="{project}" selected>eng / Platform</option>' in page.text
-    assert f'data-project="{project}"' in page.text
-
-
-async def test_graph_needs_project_access(hosted_ui: UI) -> None:
-    project, _, _ = await seed(hosted_ui)
+async def test_graph_leaves_out_what_a_person_cannot_read(hosted_ui: UI) -> None:
+    await seed(hosted_ui)
     key = (await api(hosted_ui, "admin", op="create_user", args={"email": "otto@acme.dev"}))["result"]["api_key"]
     await api(hosted_ui, "admin", op="set_team_member", args={"team": "eng", "email": "otto@acme.dev",
                                                               "role": "member"})
     hosted_ui.api_token = key
     await hosted_ui.login()
-    resp = await hosted_ui.client.get(f"/ui/graph.json?project={project}")
-    assert resp.status_code == 404 and resp.json() == {"error": "not found (or not visible to you)"}
-    page = await hosted_ui.client.get(f"/ui/graph?project={project}")
-    assert page.status_code == 200 and "not found (or not visible to you)" in page.text
-    assert "data-project" not in page.text and "Billing" not in page.text
+    assert (await hosted_ui.client.get("/ui/graph.json")).json() == {"nodes": [], "edges": []}
     assert "No projects you can read yet" in (await hosted_ui.client.get("/ui/graph")).text
 
 
-async def test_local_graph_defaults_to_personal_project(local_ui: UI) -> None:
+async def test_the_tree_and_what_it_loads_are_served(local_ui: UI) -> None:
     assert (await local_ui.client.get("/ui/graph")).status_code == 303
     await local_ui.login()
-    page = await local_ui.client.get("/ui/graph")
-    assert page.status_code == 200 and 'data-project="all"' in page.text and "me / Personal" in page.text
-    assert (await local_ui.client.get("/ui/graph.json?project=me:p1")).json() == {"nodes": [], "edges": []}
-
-
-async def test_graph_static_files_are_served(local_ui: UI) -> None:
-    js = await local_ui.client.get("/ui/static/graph.js")
-    assert js.status_code == 200 and "/ui/graph.json" in js.text
-    lib = await local_ui.client.get("/ui/static/cytoscape.min.js")
-    assert lib.status_code == 200 and "cytoscape" in lib.text[:2000].lower()
+    for page in ("/ui", "/ui/graph"):
+        text = (await local_ui.client.get(page)).text
+        assert text.count("<canvas") == 1
+        for asset in re.findall(r'(?:src|href)="(/ui/static/[^"]+)"', text):
+            served = await local_ui.client.get(asset)
+            assert served.status_code == 200, asset
+            for module in re.findall(r'from "\./([^"]+)"', served.text):
+                assert (await local_ui.client.get(f"{asset.rpartition('/')[0]}/{module}")).status_code == 200, module

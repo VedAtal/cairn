@@ -4,9 +4,6 @@
   --ok-sf: #D9EADF; --del: #A3341F; --del-sf: #F6DCD6; --add: #1E5E3F; --add-sf: #D6EBDC;
   --s1: #55635D; --s2: #8F9D96; --s3: #B9C5BF; --mark: #F2DF9E;
   --mono: 'Atkinson Hyperlegible Mono', ui-monospace, 'SF Mono', Menlo, monospace;
-  /* the names older templates and graph.js read */
-  --surface: var(--sf); --text: var(--ink); --muted: var(--mu); --line: var(--rule); --accent: var(--ac);
-  --accent-soft: var(--ac-sf); --danger: var(--del); --warn: var(--och);
   color-scheme: light;
 }
 :root.dark {
@@ -25,6 +22,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; font-family: 'Atkinson Hyperlegible Next', system-ui, -apple-system, 'Segoe UI', sans-serif;
        font-size: 14px; line-height: 1.45; color: var(--ink); background: var(--bg); -webkit-font-smoothing: antialiased; }
 body.cr { min-height: 100vh; display: flex; flex-wrap: wrap; align-items: stretch; }
@@ -57,7 +55,16 @@ h3, .h3 { font-size: 14px; line-height: 1.35; font-weight: 650; margin: 0; }
 .nv.on { background: var(--sf); box-shadow: inset 0 0 0 1px var(--rule); font-weight: 650; }
 .cnt { font-size: 12px; font-weight: 650; color: var(--och); background: var(--och-sf); border-radius: 999px; padding: 1px 7px; }
 .tree { display: flex; flex-direction: column; }
-.th { font-size: 12.5px; font-weight: 650; color: var(--mu); padding: 6px 8px; display: flex; justify-content: space-between; }
+.th { font-size: 12.5px; font-weight: 650; color: var(--mu); padding: 6px 8px; display: flex; align-items: center; gap: 7px;
+      border-radius: 6px; cursor: pointer; list-style: none; }
+.th::-webkit-details-marker { display: none; }
+.th:hover { background: var(--sf2); }
+.th a { color: inherit; }
+.th .fa { margin-left: auto; font-weight: 400; }
+.th svg { flex: none; color: var(--fa); }
+.pj[open] > .th svg { transform: rotate(90deg); }
+.pj:not(:has(.ti)) > .th svg { visibility: hidden; }
+.th.on, .pj:not([open]):has(.on) > .th { color: var(--ink); }
 .ti { display: flex; align-items: center; gap: 7px; padding: 4px 8px; border-radius: 6px; color: var(--ink);
       font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ti:hover { background: var(--sf2); text-decoration: none; }
@@ -143,6 +150,8 @@ a.li { color: var(--ink); } a.li:hover { text-decoration: none; background: var(
 .secret { font-family: var(--mono); background: var(--ac-sf); padding: 0.6rem; border-radius: 6px; overflow-wrap: anywhere; }
 input, select, textarea { font: inherit; font-size: 13px; color: var(--ink); background: var(--sf); border: 1px solid var(--rule);
                           border-radius: 7px; padding: 6px 10px; }
+select { appearance: none; max-width: 100%; padding-right: 28px; text-overflow: ellipsis;
+         background: var(--sf) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%237A8680' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E") no-repeat right 9px center / 12px; }
 textarea { width: 100%; min-height: 9rem; font-family: var(--mono); line-height: 1.6; }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--ac-sf); border-color: var(--ac); }
 details.act { border: 1px solid var(--rule); border-radius: 8px; background: var(--sf); padding: 8px 14px; }

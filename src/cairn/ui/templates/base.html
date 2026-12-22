@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Cairn{% endblock %}</title>
   <script>document.documentElement.className = localStorage.getItem("cairn-theme") || "";</script>
-  <link rel="stylesheet" href="/ui/static/cairn.css?v={{ assets }}">
-  <script src="/ui/static/htmx.min.js?v={{ assets }}" defer></script>
-  <script src="/ui/static/cairn.js?v={{ assets }}" defer></script>
+  <link rel="stylesheet" href="{{ assets }}/cairn.css">
+  <script src="{{ assets }}/htmx.min.js" defer></script>
+  <script src="{{ assets }}/cairn.js" defer></script>
   {% block head %}{% endblock %}
 </head>
 <body hx-headers='{"X-CSRF": "{{ csrf }}"}'{% if me %} class="cr"{% endif %}>
@@ -31,7 +31,7 @@
     <div class="tree" hx-get="/ui/rail?here={{ here|urlencode }}" hx-trigger="load" hx-swap="outerHTML"></div>
     <div class="railfoot">
       <span><span class="dotok"></span>{{ "Local server" if local else "Signed in" }}</span>
-      <span><a href="/ui/graph">Graph</a> · <a href="/ui/changes">Changes</a> · <a href="/ui/archived">Archived</a>
+      <span><a href="/ui/graph">Tree</a> · <a href="/ui/changes">Changes</a> · <a href="/ui/archived">Archived</a>
         · <a href="/ui/admin">Admin</a></span>
       <form action="/ui/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="link" type="submit">Log out</button></form>

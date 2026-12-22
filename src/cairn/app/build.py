@@ -101,7 +101,7 @@ def build_app(settings: Settings | None = None, port: int | None = None) -> Fast
     app.include_router(health.router)
     app.include_router(api.router)
     app.include_router(ui.router)
-    app.mount("/ui/static", StaticFiles(directory=ui.base.HERE / "static"), name="static")
+    app.mount("/ui/static/{version}", StaticFiles(directory=ui.base.HERE / "static"), name="static")
     app.add_api_route("/", lambda: RedirectResponse("/ui"), include_in_schema=False)
     app.add_exception_handler(ui.base.LoginRequired, lambda request, exc: ui.base.login_redirect(request))
     app.add_exception_handler(ui.base.StalePage, lambda request, exc: ui.base.stale_page(request))

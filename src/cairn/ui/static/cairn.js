@@ -14,6 +14,17 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// Projects folded in the rail stay folded on the next page.
+const folded = new Set(JSON.parse(localStorage.getItem("cairn-folded") || "[]"));
+document.addEventListener("htmx:afterSwap", () => {
+  document.querySelectorAll(".pj").forEach((d) => { d.open = !folded.has(d.dataset.project); });
+});
+document.addEventListener("toggle", (e) => {
+  if (!e.target.matches(".pj")) return;
+  folded[e.target.open ? "delete" : "add"](e.target.dataset.project);
+  localStorage.setItem("cairn-folded", JSON.stringify([...folded]));
+}, true);  // it doesn't bubble
+
 // A link to a folded form (#edit-page) opens it, from a click or a loaded URL.
 function reveal(hash) {
   const target = hash.length > 1 && document.getElementById(decodeURIComponent(hash.slice(1)));

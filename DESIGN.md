@@ -624,6 +624,20 @@ prompt for other clients. It distils a session into the entries that pass the wr
 
 All list endpoints paginate with cursors.
 
+### 9.1 The tree
+
+The web UI draws everything a person can read as one tree, on the Briefing and full screen, from
+`/ui/graph.json`.
+
+- **A tree, not a free-form graph.** It has one place to start and one way down to anything, and it grows with the
+  store: an entry is a leaf, and a branch is as thick as what it carries.
+- **Placement depends only on the store**, never on chance, so a person learns where things are.
+- **Links show on demand**, as dashed lines from the item pointed at. Few entries are linked by hand, so the graph also
+  joins entries that share at least two rare words in their titles and keywords (`kind: "terms"`).
+- **Drawn with WebGL 2 directly.** The UI has no build step, and a 3D library would be many vendored files for one
+  scene. It draws only while something moves and is in sight.
+- The graph carries the newest 4,000 entries; links of older ones fold onto their pages.
+
 ---
 
 ## 10. Local mode

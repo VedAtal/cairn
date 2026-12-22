@@ -57,7 +57,7 @@ async def test_rail_and_project_page_list_nodes(local_ui: UI) -> None:
     assert "Created." in auth and "Login and SSO" in auth and "<h2>Flow" in auth
     assert "create needs title" in (await post(ui, f"/ui/r/{project}/page", title="", summary="")).text
     proj = (await ui.client.get(f"/ui/r/{project}")).text
-    assert "Billing service" in proj and "Stripe webhooks" in proj and "Auth" in proj and "Graph" in proj
+    assert "Billing service" in proj and "Stripe webhooks" in proj and "Auth" in proj and "See in tree" in proj
 
 
 async def page(ui: UI, **body: Any) -> str:
@@ -237,7 +237,7 @@ async def test_page_actions_change_the_page(local_ui: UI) -> None:
     project = await personal(ui)
     billing = await node(ui, project, "billing", "Billing service")
     page = (await ui.client.get(f"/ui/r/{billing}")).text
-    assert "Billing service notes" in page and f"/ui/graph?project={project}" in page and 'href="#edit-page"' in page
+    assert "Billing service notes" in page and f"/ui/graph#{billing}" in page and 'href="#edit-page"' in page
     assert all(a in page for a in ('id="add-entry"', 'id="new-page"', 'id="edit-page"', "Archive",
                                    "Send to every session"))
     added = await post(ui, f"/ui/r/{billing}/add", type="rule", title="Run stripe listen locally", body="",
@@ -424,7 +424,7 @@ async def test_untrusted_text_is_escaped(local_ui: UI) -> None:
     await add(ui, billing, "Invoices are numbered per account", links=[{"to": entry, "reason": f"why {evil}"}])
     urls = ["/ui", "/ui/rail", "/ui/review?show=all", f"/ui/r/{project}", f"/ui/r/{billing}", f"/ui/r/{entry}",
             f"/ui/r/{entry}/history", "/ui/search?q=retry", "/ui/search?q=retry&mode=grep",
-            f"/ui/graph?project={project}", "/ui/changes", f"/ui/r/{evil}"]
+            "/ui/changes", f"/ui/r/{evil}"]
     for url in [*urls, "/ui/archived"]:
         if url == "/ui/archived":
             await api(ui, "write", op="archive", ref=billing, reason=evil)

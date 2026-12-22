@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from cairn.core import accounts
+from cairn.core import accounts, views
 from cairn.core.access import Principal
 from cairn.models import EntryFields, LinkIn
 from tests.conftest import Org, World, outcome
@@ -105,12 +105,12 @@ async def test_link_cap_counts_the_links_the_writer_sees(org: Org) -> None:
     assert await link(org.admin, hidden[0], "rotates with it") == "ok"
 
 
-async def test_changes_archived_and_graph(org: Org) -> None:
+async def test_changes_archived_and_graph(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
     w = org.w
     child = await w.node(org.writer, org.node, "webhooks", "Webhooks")
     a = await w.add(org.writer, org.node, "Invoices are numbered per account")
-    await w.write(org.writer, "add", node=child, entry=EntryFields(
-        type="gotcha", title="Webhook signatures expire", links=[LinkIn(to=a, reason="numbers appear in payloads")]))
+    b = (await w.write(org.writer, "add", node=child, entry=EntryFields(
+        type="gotcha", title="Webhook signatures expire", links=[LinkIn(to=a, reason="numbers in payloads")]))).ref
     await w.write(org.writer, "archive", ref=a, reason="moved")
     changes = await w.store.changes(org.reader, None, 10)
     assert [c.op for c in changes][:3] == ["archive", "add", "add"] and changes[0].by == "wes"
@@ -118,12 +118,28 @@ async def test_changes_archived_and_graph(org: Org) -> None:
     [gone] = await w.store.archived(org.reader)
     assert (gone.ref, gone.reason, gone.by) == (a, "moved", "wes")
     graph = await w.store.graph(org.reader, org.project)
-    assert {(n.ref, n.parent) for n in graph.nodes} == {(org.node, None), (child, org.node)}
+    assert {(n.ref, n.parent) for n in graph.nodes} == {(org.node, None), (child, org.node), (b, child)}
     assert graph.edges == []  # the link's target is archived
     await w.write(org.writer, "unarchive", ref=a)
     [edge] = (await w.store.graph(org.reader, org.project)).edges
-    assert (edge.source, edge.target, edge.count) == (child, org.node, 1)
+    assert (edge.source, edge.target, edge.count) == (b, a, 1)
+    monkeypatch.setattr(views, "GRAPH_ENTRIES", 1)
+    [edge] = (await w.store.graph(org.reader, org.project)).edges
+    assert (edge.source, edge.target) == (b, org.node)  # an entry too old to be drawn stands for its page
     assert await outcome(w.store.graph(org.member, org.project)) == "not_found"
+
+
+async def test_graph_joins_the_linked_and_those_sharing_words(org: Org) -> None:
+    w = org.w
+    a = await w.add(org.writer, org.node, "Webhook signatures expire hourly")
+    b = await w.add(org.writer, org.node, "Rotating webhook signatures")
+    await w.add(org.writer, org.node, "Webhook-signatures.json is generated")  # two terms, but one word
+    c = (await w.write(org.writer, "add", node=org.node, entry=EntryFields(
+        type="gotcha", title="Ledger closes daily", links=[LinkIn(to=a, reason="same cutoff")]))).ref
+    graph = await w.store.graph(org.reader, org.project)
+    assert {(n.ref, n.parent, n.type) for n in graph.nodes} >= {(org.node, None, "page"), (c, org.node, "gotcha")}
+    assert [(e.kind, e.source, e.target, e.reasons) for e in graph.edges] == [
+        ("link", c, a, ["same cutoff"]), ("terms", a, b, ["signatures", "webhook"])]
 
 
 @pytest.mark.parametrize("writer_is_admin", [False, True])

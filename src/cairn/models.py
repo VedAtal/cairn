@@ -403,6 +403,8 @@ class GraphNode(BaseModel):
     parent: str | None
     entries: int
     inject: bool
+    type: str = "page"  # or project, or an entry's type
+    at: str = ""
 
 
 class GraphEdge(BaseModel):
@@ -410,6 +412,7 @@ class GraphEdge(BaseModel):
     target: str
     count: int
     reasons: list[str]
+    kind: Literal["link", "terms"] = "link"  # terms: nobody linked them, but they share words few others use
 
 
 class Graph(BaseModel):

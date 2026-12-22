@@ -1,39 +1,23 @@
 {% extends "base.html" %}
-{% block title %}Graph · Cairn{% endblock %}
+{% block title %}Tree · Cairn{% endblock %}
 {% block main_class %}wide{% endblock %}
-{% block head %}
-{% include "graph_assets.html" %}
-{% endblock %}
+{% block head %}{% include "graph_assets.html" %}{% endblock %}
 {% block content %}
-{% if not projects and not error %}
-<div class="graph-empty">
-  <h1>Graph</h1>
-  <div class="card">
-    <p>No projects you can read yet.</p>
-    <p class="muted small">An admin can create a project and add you from <a href="/ui/admin">Admin</a>.</p>
-    {% if unreachable %}<p class="error small">Unreachable: {{ unreachable | join(", ") }}</p>{% endif %}
-  </div>
+{% if projects %}
+<div class="graph">
+  {% if unreachable %}<p class="graph-alert error small">Unreachable: {{ unreachable | join(", ") }}</p>{% endif %}
+  {% include "graph_tree.html" %}
 </div>
 {% else %}
-<div class="graph">
-  <div class="graph-bar row">
-    {% if projects %}
-    <form method="get" action="/ui/graph">
-      <select id="graph-project" name="project" aria-label="Project">
-        {% for ref, label in projects.items() %}
-        <option value="{{ ref }}" {% if ref == project %}selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-    </form>
+<div class="graph-empty">
+  <h1>Tree</h1>
+  <div class="card">
+    {% if error %}<p class="error">{{ error }}</p>{% else %}
+    <p>No projects you can read yet.</p>
+    <p class="muted small">An admin can create a project and add you from <a href="/ui/admin">Admin</a>.</p>
     {% endif %}
-    {% include "graph_controls.html" %}
+    {% if unreachable %}<p class="error small">Unreachable: {{ unreachable | join(", ") }}</p>{% endif %}
   </div>
-  {% if unreachable %}<p class="graph-alert error small">Unreachable: {{ unreachable | join(", ") }}</p>{% endif %}
-  {% if error %}
-  <p class="graph-alert error">{{ error }}</p>
-  {% else %}
-  {% include "graph_stage.html" %}
-  {% endif %}
 </div>
 {% endif %}
 {% endblock %}

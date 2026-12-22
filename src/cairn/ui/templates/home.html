@@ -4,7 +4,7 @@
 {% block main_class %}content{% endblock %}
 {% block crumbs %}<a href="/ui">Briefing</a><span class="sep">/</span>
   <span class="here">{{ page.title if page else "Outside a bound repo" }}</span>{% endblock %}
-{% block head %}{% with project = "all", error = "" %}{% include "graph_assets.html" %}{% endwith %}{% endblock %}
+{% block head %}{% include "graph_assets.html" %}{% endblock %}
 {% block content %}
 {% if error %}<p class="error">{{ error }}</p>{% else %}
 <div class="row" style="justify-content: space-between">
@@ -130,13 +130,8 @@
 </div>
 {% endif %}
 
-<section class="pane sec" style="padding: 18px 20px 14px" aria-label="Everything, as a graph">
-  <div class="sech"><h2 class="h2">Everything, as a graph</h2><a class="sm" href="/ui/graph">Open full screen</a></div>
-  {% with project = "all", error = "" %}
-  <div class="graph" style="height: 520px">
-    <div class="graph-bar row">{% include "graph_controls.html" %}</div>
-    {% include "graph_stage.html" %}
-  </div>
-  {% endwith %}
+<section class="pane sec" style="padding: 18px 20px 14px" aria-label="Everything, as a tree">
+  <div class="sech"><h2 class="h2">Everything, as a tree</h2><a class="sm" href="/ui/graph">Open full screen</a></div>
+  <div class="graph" style="height: 620px">{% include "graph_tree.html" %}</div>
 </section>
 {% endblock %}
