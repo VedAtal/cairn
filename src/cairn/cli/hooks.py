@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import select
 import sys
 import time
 from pathlib import Path
@@ -36,16 +35,19 @@ def entry(argv: list[str]) -> int:
     def arg(name: str) -> int | None:
         return int(argv[argv.index(name) + 1]) if name in argv else None
 
-    emit(run(arg("--budget") or START_BUDGET, read_input(), arg("--part"), arg("--parts") or 1))
+    try:
+        given = read_input()
+    except ValueError:  # the event is unknown, so say only what fits any event
+        emit({"systemMessage": "Cairn: hook input is not valid JSON"})
+        return 0
+    emit(run(arg("--budget") or START_BUDGET, given, arg("--part"), arg("--parts") or 1))
     return 0
 
 
 def read_input() -> dict[str, Any]:
-    with contextlib.suppress(OSError, ValueError):
-        if not sys.stdin.isatty() and select.select([sys.stdin], [], [], 0.2)[0]:
-            data = json.loads(os.read(sys.stdin.fileno(), 1 << 20) or b"{}")
-            return data if isinstance(data, dict) else {}
-    return {}
+    """The harness's event, or {} when run by hand."""
+    data: dict[str, Any] = {} if sys.stdin.isatty() else json.loads(sys.stdin.buffer.read() or b"{}")
+    return data
 
 
 def emit(hook: dict[str, Any]) -> None:

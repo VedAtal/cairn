@@ -9,6 +9,7 @@ import threading
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -322,6 +323,30 @@ def test_inject_unreachable_falls_back_to_cache(tmp_path: Path, monkeypatch: pyt
 
     os.utime(cache, (0, 0))  # older than 7 days
     assert json.loads(cli("inject", cairn_home=tmp_path).stdout)["hookSpecificOutput"]["additionalContext"] == ""
+
+
+def inject(stdin: str) -> dict[str, Any]:
+    code = "import sys; from cairn.cli import main; sys.argv = ['cairn', 'inject', '--hook', 'claude-code']; main()"
+    result = subprocess.run([sys.executable, "-c", code], input=stdin, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    out: dict[str, Any] = json.loads(result.stdout)
+    return out
+
+
+def test_inject_answers_an_event_larger_than_a_pipe_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAIRN_HOME", str(tmp_path))
+    marker = hooks._marker({"session_id": "s1"})
+    assert marker
+    config.write_private(hooks._pending(marker), "- acme:e9 general on acme:n1: Ledger ids are UUIDv7\n")
+    said = inject(json.dumps({"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Read",
+                              "tool_response": "x" * 300_000}))["hookSpecificOutput"]
+    assert said["hookEventName"] == "PostToolUse" and "acme:e9" in said["additionalContext"]
+
+
+def test_inject_reports_unreadable_input_without_guessing_the_event(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAIRN_HOME", str(tmp_path))
+    assert inject('{"hook_event_name": "PostTo') == {"systemMessage": "Cairn: hook input is not valid JSON"}
 
 
 def test_no_command_prints_help(tmp_path: Path) -> None:
