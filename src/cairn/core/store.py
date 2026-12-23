@@ -8,6 +8,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from textwrap import shorten
 from typing import Any, Protocol, TypeVar
 from urllib.parse import unquote
 
@@ -75,6 +76,10 @@ class RemoteError(Exception):
     def __init__(self, status: int, body: dict[str, Any]) -> None:
         super().__init__(body.get("message", "remote error"))
         self.status, self.body = status, body
+
+
+def _line(summary: str) -> str:
+    return shorten(summary, 120, placeholder="…")
 
 
 class Store(Protocol):
@@ -259,7 +264,7 @@ class SqlStore:
             nodes.c.project_id == project_id, nodes.c.is_searchable,
             nodes.c.parent_id.is_(None) if parent is None else nodes.c.parent_id == parent,
         ).order_by(nodes.c.path).limit(MAX_CHILDREN)
-        return [Brief(ref=f"{self.alias}:n{n.id}", title=n.title, summary=n.summary[:120])
+        return [Brief(ref=f"{self.alias}:n{n.id}", title=n.title, summary=_line(n.summary))
                 for n in await conn.execute(q)]
 
     async def map(self, p: Principal, req: MapRequest) -> MapResponse:
@@ -299,7 +304,7 @@ class SqlStore:
         counts: dict[int, int] = dict((await conn.execute(select(entries.c.node_id, func.count()).where(
             entries.c.node_id.in_([r.id for r in rows]), entries.c.is_searchable).group_by(entries.c.node_id)
         )).all()) if rows else {}
-        built = {r.id: MapNode(ref=f"{self.alias}:n{r.id}", title=r.title, summary=r.summary[:120],
+        built = {r.id: MapNode(ref=f"{self.alias}:n{r.id}", title=r.title, summary=_line(r.summary),
                                entries=counts.get(r.id, 0), inject=r.inject, binds=r.binds or []) for r in rows}
         top = []
         for r in rows:

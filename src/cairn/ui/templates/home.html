@@ -29,7 +29,7 @@
     {% if page %}
     <h1 class="h1"><a href="/ui/r/{{ page.ref }}" style="color: inherit">{{ page.title }}</a></h1>
     <div class="tags">{{ m.page_badges(page.inject, page.binds) }}<span class="sm mu">Sessions working in it start with this briefing</span></div>
-    {% if page.summary %}<p class="lede">{{ page.summary }}</p>{% endif %}
+    {% if summary %}<p class="lede">{{ summary }}</p>{% endif %}
     {% else %}
     <h1 class="h1">Any other directory</h1>
     <div class="sm mu">{% if area != "none" %}That page isn't bound to a repo, or isn't visible to you. {% endif %}No page

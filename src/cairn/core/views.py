@@ -108,7 +108,7 @@ async def graph(conn: AsyncConnection, scope: Scope, alias: str, project_id: int
     live = {r.id for r in rows}
     notes = [r for r in await conn.execute(
         select(entries.c.id, entries.c.node_id, entries.c.type, entries.c.title, entries.c.keywords, entries.c.inject,
-               entries.c.created_at).where(entries.c.project_id.in_(pids), entries.c.is_searchable)
+               entries.c.draft, entries.c.created_at).where(entries.c.project_id.in_(pids), entries.c.is_searchable)
         .order_by(entries.c.id.desc()).limit(GRAPH_ENTRIES)) if r.node_id in live]
     roots = [] if project_id is not None else [
         GraphNode(ref=f"{alias}:p{pr.id}", title=pr.name, parent=None, entries=0, inject=False, type="project")
@@ -118,7 +118,7 @@ async def graph(conn: AsyncConnection, scope: Scope, alias: str, project_id: int
                                      entries=counts.get(r.id, 0), at=str(r.created_at)[:19],
                                      parent=f"{alias}:n{r.parent_id}" if r.parent_id in live else top(r))
                            for r in rows] + [
-        GraphNode(ref=f"{alias}:e{r.id}", title=r.title, inject=r.inject, entries=0, type=r.type,
+        GraphNode(ref=f"{alias}:e{r.id}", title=r.title, inject=r.inject, entries=0, type=r.type, draft=r.draft,
                   at=str(r.created_at)[:19], parent=f"{alias}:n{r.node_id}") for r in notes]
     raw = (await conn.execute(select(links.c.from_kind, links.c.from_id, links.c.to_kind, links.c.to_id,
                                      links.c.reason).where(links.c.project_id.in_(pids)))).all()

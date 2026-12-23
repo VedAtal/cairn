@@ -140,8 +140,9 @@ async def briefing(request: Request, area: str = "", aud: str = "main") -> Respo
                 "size": 0, "where": "this area" if g.kind == "area" else "every session"})
             row["count"] += 1
             row["size"] += sizes[r.ref].size
+    summary = next((i.body for g in groups for i in g.items if (i.ref, i.type) == (area, "node")), "")
     now = [i for g in groups if g.kind == "area" for i in g.items if i.type == "status"]
-    return render(request, "home.html", areas=areas, area=area, page=page, aud=aud, pv=pv,
+    return render(request, "home.html", areas=areas, area=area, page=page, summary=summary, aud=aud, pv=pv,
                   rules=list(by_page.values()), now=now, recent=recent, waiting=waiting, unreachable=unreachable,
                   ops=OPS)
 

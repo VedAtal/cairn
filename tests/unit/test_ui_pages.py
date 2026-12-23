@@ -3,10 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sqlalchemy import text
 
 from cairn.core.blobs import FolderBlobs
 from cairn.ui.pages import concepts
+from cairn.ui.prose import markdown
 from tests.conftest import UI
 
 
@@ -72,6 +74,8 @@ async def test_briefing_shows_what_a_session_in_a_bound_area_gets(local_ui: UI) 
     await api(ui, "admin", op="flag", args={"ref": general})
     await add(ui, general, "Be concise", type="rule")
     billing = await node(ui, project, "billing", "Billing service")
+    summary = ("Stripe webhooks " * 10).strip()
+    await api(ui, "write", op="update_node", ref=billing, base_revision=1, node_fields={"summary": summary})
     await api(ui, "admin", op="bind", args={"ref": billing, "remote": "git@github.com:Acme/Billing.git"})
     held: list[str] = []
     for n in range(20):
@@ -82,7 +86,8 @@ async def test_briefing_shows_what_a_session_in_a_bound_area_gets(local_ui: UI) 
     await node(ui, billing, "payouts", "Payouts")
     await add(ui, billing, "Refunds settle on Fridays")
     home = (await ui.client.get("/ui")).text
-    assert ">You<" not in home
+    assert ">You<" not in home and f'<p class="lede">{summary}</p>' in home
+    assert f'title="{"Stripe webhooks " * 7}Stripe…"' in (await ui.client.get("/ui/rail")).text  # cut between words
     assert f'class="on" href="?area={billing}&amp;aud=main">Billing service' in home
     assert "Bound to github.com/acme/billing" in home and "Webhook v2 is on staging" in home
     assert "Payouts notes" in home and 'Billing service</a><span class="tag bound">This repo' in home
@@ -95,6 +100,17 @@ async def test_briefing_shows_what_a_session_in_a_bound_area_gets(local_ui: UI) 
     none = (await ui.client.get("/ui?area=none")).text
     assert "Any other directory" in none and "Sessions outside a bound repo get no status" in none
     assert 'General</a><span class="tag every">Every session' in none
+
+
+@pytest.mark.parametrize(("body", "html"), [
+    ("- **Raw files:** allowed", "<ul><li><strong>Raw files:</strong> allowed</li></ul>"),
+    ("Run **`make lint` first**, then **push**.",
+     "<p>Run <strong><code>make lint</code> first</strong>, then <strong>push</strong>.</p>"),
+    ("Pass `**kwargs` and `**`", "<p>Pass <code>**kwargs</code> and <code>**</code></p>"),
+    ("2 ** 3 ** 4 and 2**3**4", "<p>2 ** 3 ** 4 and 2**3**4</p>"),
+])
+def test_bold_text_is_rendered(body: str, html: str) -> None:
+    assert markdown(body) == html
 
 
 async def test_page_shows_sections_in_order_and_status_by_state(local_ui: UI) -> None:

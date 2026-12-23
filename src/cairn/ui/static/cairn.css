@@ -116,9 +116,10 @@ button, .btn { font: inherit; font-size: 13px; font-weight: 500; display: inline
 button.danger:hover { border-color: var(--del); }
 button.link { background: none; border: none; color: var(--mu); padding: 0; font-size: inherit; font-weight: inherit; }
 .btn .kbd { background: transparent; border-color: currentColor; opacity: .75; color: inherit; }
-.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; background: var(--sf); padding: 2px; gap: 2px; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; background: var(--sf); padding: 2px; gap: 2px;
+       flex-wrap: wrap; }
 .seg a, .seg button { border: 0; background: transparent; padding: 3px 10px; border-radius: 5px; font-size: 12.5px;
-                      color: var(--mu); cursor: pointer; }
+                      color: var(--mu); cursor: pointer; white-space: nowrap; }
 .seg a:hover { text-decoration: none; color: var(--ink); }
 .seg .on, .seg [aria-pressed="true"] { background: var(--sf2); color: var(--ink); font-weight: 650; }
 .pane { background: var(--sf); border: 1px solid var(--rule); border-radius: 10px; }
@@ -281,4 +282,6 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1
   .rail { max-width: none; border-right: 0; border-bottom: 1px solid var(--rule); }
   .tree { display: none; }
   .content, .top, .page { padding-left: 16px; padding-right: 16px; }
+  :not(.boxed) > table { display: block; overflow-x: auto; }
+  .tag { white-space: normal; overflow-wrap: anywhere; }
 }

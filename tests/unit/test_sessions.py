@@ -27,6 +27,9 @@ async def test_drafts_stay_out_of_search_until_asked_for(org: Org) -> None:
     assert [h.ref for h in await org.w.search(org.admin, "chargebacks", drafts=True)] == [note]
     assert [d.ref for d in await org.w.store.drafts(org.admin, "s1", "a7")] == [note]
     assert await org.w.store.drafts(org.admin, "s1", "other") == []
+    other = await org.w.add(org.admin, org.node, "Refunds settle overnight")
+    drawn = {n.ref: n.draft for n in (await org.w.store.graph(org.admin, org.project)).nodes}
+    assert (drawn[note], drawn[other]) == (True, False)
 
 
 async def test_changesets_group_by_session_and_review_clears_them(org: Org) -> None:

@@ -36,10 +36,11 @@ export function namer(box, lines, {follow, hover}) {
       Object.assign(link, {href: n.href, tabIndex: -1, onclick: (e) => follow(n, e), onpointerenter: () => hover(n),
                            onpointerleave: () => hover(null)});
       link.textContent = n.title.length > 32 ? `${n.title.slice(0, 31).trimEnd()}…` : n.title;
-      if (n.stone) {
-        const count = document.createElement("small");
-        count.textContent = n.total.toLocaleString() + (n.inject ? ", every session" : "");
-        link.append(count);
+      if (n.stone || n.draft) {
+        const note = document.createElement("small");
+        note.textContent = n.draft ? "draft" : n.total.toLocaleString() + (n.inject ? ", every session" : "");
+        note.className = n.draft ? "draft" : "";
+        link.append(note);
       }
       box.append(link);
       tags.set(n, t = {link});

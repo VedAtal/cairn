@@ -404,6 +404,7 @@ class GraphNode(BaseModel):
     entries: int
     inject: bool
     type: str = "page"  # or project, or an entry's type
+    draft: bool = False
     at: str = ""
 
 

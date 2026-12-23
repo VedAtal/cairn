@@ -32,6 +32,7 @@
                                                               font-weight: 650; letter-spacing: -.01em;
                                                               color: var(--ink); }
 .graph-names small { margin-left: 7px; font: 400 12px system-ui, sans-serif; letter-spacing: 0; color: var(--mu); }
+.graph-names .draft { color: var(--och); }
 .graph-lines path { fill: none; stroke: color-mix(in srgb, var(--ink) 26%, transparent); }
 .graph-lines .on { stroke: var(--ink); }
 .graph-foot { gap: 8px 28px; padding: 10px 0 2px; font-size: 12.5px; color: var(--mu); }

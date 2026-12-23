@@ -7,6 +7,8 @@ from markupsafe import Markup, escape
 REF = re.compile(r"\b([a-z][a-z0-9-]{0,31}:[enp]\d+)\b")
 _HEADING = re.compile(r"(#{1,4}) +(.*)")
 _ITEM = re.compile(r"\s*([-*]|\d+[.)]) +(.*)")
+# Code is matched first, so stars inside it stay; stars against a word or a space, as in 2 ** 3, aren't bold.
+_BOLD = re.compile(r"<code>.*?</code>|(?<![\w*])\*\*(?=\S)((?:<code>.*?</code>|(?!\*\*|<code>).)+)(?<=\S)\*\*(?![\w*])")
 
 
 def inline(text: str) -> str:
@@ -18,7 +20,7 @@ def inline(text: str) -> str:
         else:
             plain = str(escape(part if i % 2 == 0 else "`" + part))
             out.append(REF.sub(r'<a class="cite" href="/ui/r/\1">\1</a>', plain))
-    return "".join(out)
+    return _BOLD.sub(lambda m: f"<strong>{m[1]}</strong>" if m[1] else m[0], "".join(out))
 
 
 def markdown(text: str) -> Markup:
