@@ -53,6 +53,9 @@ async def test_review_and_revert_reach_only_the_callers_own_changes(org: Org) ->
     assert (await org.w.store.session_op(org.admin, "revert", "s1"))["reverted"] == [mine]
     [still] = await org.w.get(org.reader, theirs)
     assert (still.status, still.provenance) == ("ok", "unreviewed")
+    unstamped = await org.w.add(org.admin, org.node, "Tax ids are validated nightly")
+    not_mine = await org.w.add(org.writer, org.node, "Refund webhooks arrive twice")
+    assert await org.w.store.session_op(org.admin, "review", "", [unstamped, not_mine]) == {"reviewed": 1}
 
 
 async def test_revert_undoes_a_session_unless_something_later_touched_it(org: Org) -> None:

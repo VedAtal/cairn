@@ -5,7 +5,7 @@ import hashlib
 import mimetypes
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import shorten
@@ -98,7 +98,7 @@ class Store(Protocol):
     async def rules(self, p: Principal) -> list[Rule]: ...
     async def drafts(self, p: Principal, session: str | None, agent: str | None) -> list[Draft]: ...
     async def changesets(self, p: Principal, limit: int) -> list[ChangesetOut]: ...
-    async def session_op(self, p: Principal, op: str, session: str) -> dict[str, Any]: ...
+    async def session_op(self, p: Principal, op: str, session: str, refs: Sequence[str] = ()) -> dict[str, Any]: ...
     async def changes(self, p: Principal, before: int | None, limit: int) -> list[Change]: ...
     async def archived(self, p: Principal) -> list[Archived]: ...
     async def graph(self, p: Principal, project: str) -> Graph: ...
@@ -155,6 +155,9 @@ class SqlStore:
         if parsed.store != self.alias:
             raise RefError(f"{ref} belongs to store {parsed.store!r}, not {self.alias!r}")
         return parsed
+
+    def _bare(self, refs: Sequence[str]) -> list[str]:  # as the change log keeps them, without the store
+        return [str(self._ref(r, "en"))[len(self.alias) + 1:] for r in refs]
 
     async def _within(self, conn: AsyncConnection, scope: Scope, req: SearchRequest) -> Within | None:
         if not req.within:
@@ -486,7 +489,7 @@ class SqlStore:
         return None if data is None else Download(item.meta["name"], item.meta.get("mime") or "", data)
 
     async def stamp(self, p: Principal, req: StampRequest) -> int:
-        refs = [str(self._ref(r, "en"))[len(self.alias) + 1:] for r in req.refs]
+        refs = self._bare(req.refs)
         count: int = await self._writing(p, lambda conn, scope: sessions.stamp(conn, scope, refs, req.session,
                                                                                req.agent))
         return count
@@ -510,9 +513,10 @@ class SqlStore:
         async with self.engine.connect() as conn:
             return await sessions.drafts(conn, await scope_for(conn, p), self.alias, session, agent)
 
-    async def session_op(self, p: Principal, op: str, session: str) -> dict[str, Any]:
+    async def session_op(self, p: Principal, op: str, session: str, refs: Sequence[str] = ()) -> dict[str, Any]:
         if op == "review":
-            count = await self._writing(p, lambda conn, scope: sessions.review(conn, scope, session))
+            bare = self._bare(refs)
+            count = await self._writing(p, lambda conn, scope: sessions.review(conn, scope, session, bare))
             return {"reviewed": count}
         result: dict[str, Any] = await self._writing(
             p, lambda conn, scope: sessions.revert(conn, scope, self.alias, session))
@@ -641,8 +645,9 @@ class RemoteStore:
     async def changesets(self, p: Principal, limit: int) -> list[ChangesetOut]:
         return [ChangesetOut.model_validate(c) for c in await self._get("/changesets", limit=limit)]
 
-    async def session_op(self, p: Principal, op: str, session: str) -> dict[str, Any]:
-        result: dict[str, Any] = await self._post(f"/changesets/{op}", SessionOp(session=session), timeout=30)
+    async def session_op(self, p: Principal, op: str, session: str, refs: Sequence[str] = ()) -> dict[str, Any]:
+        req = SessionOp(session=session, refs=list(refs))
+        result: dict[str, Any] = await self._post(f"/changesets/{op}", req, timeout=30)
         return result
 
     async def _get(self, path: str, **params: Any) -> Any:
@@ -810,7 +815,7 @@ class Federation:
         return await self._pick(store).changesets(p, limit)
 
     async def session_op(self, p: Principal, op: str, req: SessionOp) -> dict[str, Any]:
-        return await self._pick(req.store).session_op(p, op, req.session)
+        return await self._pick(req.store).session_op(p, op, req.session, req.refs)
 
     async def inject(self, p: Principal, req: InjectRequest) -> tuple[list[InjectGroup], list[str]]:
         results = await asyncio.gather(*(s.inject(p, req) for s in self.stores), return_exceptions=True)

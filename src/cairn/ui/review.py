@@ -71,12 +71,13 @@ async def review_page(request: Request, store: str | None = None, show: str = "u
 @router.post("/review/{op}")
 async def review_op(request: Request, op: str, store: str | None = None, show: str = "unreviewed") -> Response:
     p = await user(request)
-    session = (await form(request)).get("session", "")
+    f = await form(request)
+    session, refs = f.get("session", ""), f.get("refs", "").split()
     try:
         if op not in ("review", "revert"):
             raise ValueError(f"unknown action {op!r}")
-        result = await federation(request).session_op(p, op, SessionOp(session=session, store=store))
+        result = await federation(request).session_op(p, op, SessionOp(session=session, refs=refs, store=store))
         notice: dict[str, Any] = {"result": result}
     except Exception as exc:
         notice = {"error": str(exc) if isinstance(exc, ValueError) else problem(exc)}
-    return await _page(request, p, store, show, session, notice)
+    return await _page(request, p, store, show, session or f.get("s", ""), notice)

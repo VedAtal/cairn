@@ -75,8 +75,10 @@ async def _unreviewed(conn: AsyncConnection, ids: set[int]) -> set[int]:
         entries.c.is_searchable))).scalars())
 
 
-async def review(conn: AsyncConnection, scope: Scope, session: str) -> int:
-    ids = await _session_entries(conn, scope, session)
+async def review(conn: AsyncConnection, scope: Scope, session: str, refs: list[str]) -> int:
+    which = change_log.c.session == session if session else change_log.c.session.is_(None) & change_log.c.ref.in_(refs)
+    found = (await conn.execute(select(change_log.c.ref).distinct().where(*_own(scope), which))).scalars()
+    ids = [int(r[1:]) for r in found if r.startswith("e")]
     if not ids:
         return 0
     result = await conn.execute(update(entries).where(entries.c.id.in_(ids), entries.c.reviewed_at.is_(None))
@@ -84,20 +86,15 @@ async def review(conn: AsyncConnection, scope: Scope, session: str) -> int:
     return int(result.rowcount)
 
 
-async def _session_entries(conn: AsyncConnection, scope: Scope, session: str) -> list[int]:
-    refs = (await conn.execute(select(change_log.c.ref).distinct().where(*_own(scope, session)))).scalars()
-    return [int(r[1:]) for r in refs if r.startswith("e")]
-
-
-def _own(scope: Scope, session: str) -> tuple[Any, ...]:
+def _own(scope: Scope) -> tuple[Any, ...]:
     # A session id is only a label any writer can stamp: review and revert act on the caller's own changes.
-    return (change_log.c.session == session, change_log.c.by == scope.principal.user_id,
-            change_log.c.project_id.in_(sorted(scope.writable)))
+    return change_log.c.by == scope.principal.user_id, change_log.c.project_id.in_(sorted(scope.writable))
 
 
 async def revert(conn: AsyncConnection, scope: Scope, alias: str, session: str) -> dict[str, list[str]]:
     # Undo a session's changes that nothing later touched; the rest come back as conflicts.
-    rows = (await conn.execute(select(change_log).where(*_own(scope, session)).order_by(change_log.c.seq))).all()
+    rows = (await conn.execute(select(change_log).where(*_own(scope), change_log.c.session == session)
+                               .order_by(change_log.c.seq))).all()
     if not rows:
         raise WriteError(f"no changes you can write in session {session}", "not_found")
     start = (await conn.execute(select(func.max(change_log.c.seq)))).scalar_one()

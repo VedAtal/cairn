@@ -304,7 +304,8 @@ class StampRequest(BaseModel):
 
 
 class SessionOp(BaseModel):
-    session: str = Field(min_length=1, max_length=64)
+    session: str = Field("", max_length=64)
+    refs: list[str] = []  # to review changes that came without a session
     store: str | None = None
 
 

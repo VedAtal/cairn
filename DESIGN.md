@@ -426,7 +426,8 @@ op=promote`. Writes from harnesses without hooks group into changesets by writer
 
 - **Review and revert** (`/changesets/review`, `/changesets/revert`) act on the caller's own changes in the
   session: a session id is a label any writer can stamp, so it can't reach someone else's rows, and changesets group
-  by writer and session. Review marks a session's entries reviewed.
+  by writer and session. Review marks a session's entries reviewed; changes without a session are reviewed by ref, and
+  can't be reverted as one.
   Revert undoes each change the session made (an add is archived, updates go back to the revision before the session,
   an archive is undone) unless a later change from another session touched it; those come back as conflicts, and
   moves and page edits always do. The revert is its own changeset (`revert:<session>`).

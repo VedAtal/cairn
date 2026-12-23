@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +157,10 @@ async def test_review_marks_and_reverts_a_sessions_changes(local_ui: UI) -> None
     assert "Reverted 1 change:" in reverted and f'href="/ui/r/{added}"' in reverted and "Left alone" in reverted
     assert f'href="/ui/r/{touched}">{touched}</a>' in reverted
     assert "Session revert:s2" in (await ui.client.get("/ui/review?show=all")).text
+    waiting = (await ui.client.get("/ui/review")).text  # the later fix, made without a session
+    fields = dict(re.findall(r'type="hidden" name="(s|refs)" value="([^"]*)"', waiting))
+    assert touched in fields["refs"].split() and "Revert changeset" not in waiting
+    assert "Unreviewed 0" in (await post(ui, "/ui/review/review", **fields)).text
 
 
 async def test_rules_group_by_page_and_filter_by_audience_and_command(local_ui: UI) -> None:
