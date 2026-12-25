@@ -127,7 +127,7 @@ def render(request: Request, template: str, status: int = 200, **ctx: Any) -> HT
             "flash": FLASH.get(request.query_params.get("done", ""))}
     if principal := getattr(request.state, "principal", None):
         ctx |= {"me": principal}
-    return templates.TemplateResponse(request, template, ctx, status_code=status)
+    return templates.TemplateResponse(request, template, ctx, status_code=status, headers={"X-Frame-Options": "DENY"})
 
 
 def problem(exc: Exception) -> str:

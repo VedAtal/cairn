@@ -59,9 +59,9 @@ benchmarks are listed in §18.
 | Team writes | Go live immediately. No review queue. Since v3 each write is stamped with its session; a subagent's adds are drafts until its session promotes them, and a person reviews or reverts by session (§7.1). |
 | Placement | The server never defaults store, project or node. The agent asks you only when the store or project is unclear; inside a project it picks the node itself. |
 | Nodes | Agents create them freely: one whenever no node fits, and one for each substantial part of a large project (subsections, a testing runbook, infra, data sources, future work). |
-| Auth | Agents use **personal API keys** (bearer), which carry their owner's full powers, admin included. People use email + password; accounts are created by the instance admin. No SSO, no service accounts. MCP OAuth is deferred. |
+| Auth | Agents use **personal API keys** (bearer), which carry their owner's full powers, admin included. People use email + password; accounts are created by the instance admin. MCP clients that can't be given a key (claude.ai, phone apps) sign in with OAuth as their user, without admin powers (§12). No SSO, no service accounts. |
 | Admin via MCP | Every admin action is available to agents through an `admin` tool. The agent must ask you first, and the harness always prompts for it. |
-| Harness permissions | `search`, `get`, `map` are auto-allowed. `write` **prompts** by default. `admin` always prompts. |
+| Harness permissions | The read tools are auto-allowed. `write` **prompts** by default. `admin` always prompts. |
 | Harnesses | Claude Code, Codex and Claude Desktop (macOS), through a standards-compliant MCP server. |
 | Remotes | At most one remote; v2.0 enforces this. |
 | Hierarchy | Nodes nest up to **8** levels. |
@@ -167,7 +167,8 @@ All tables are defined once in SQLAlchemy Core.
 | `term_df` | term, project_id, df | Document frequency per project, counting active entries only. |
 | `vocab` | term | Insert-only token list for substring expansion. Opaque `zz…` tokens are never inserted. |
 | `change_log` | seq, project_id, ref, op, by, at, summary, session, agent | The feed that replaces v1's git-diff review, grouped into changesets by `session`. Filtered by `AccessScope`. |
-| `credentials` | id, user_id, kind `api_key\|web_session\|setup\|password_set`, sha256, token_prefix, name, scopes, expires_at, last_used_at, revoked_at | API keys are prefixed `cairn_pat_`. `scopes` = `{read_only, no_admin, teams\|null, projects\|null}`. |
+| `credentials` | id, user_id, kind `api_key\|web_session\|setup\|password_set\|oauth_code\|oauth_access\|oauth_refresh`, sha256, token_prefix, name, scopes, client_id, detail, expires_at, last_used_at, revoked_at | API keys are prefixed `cairn_pat_`. `scopes` = `{read_only, no_admin, teams\|null, projects\|null}`. |
+| `oauth_clients` | id, info, created_at | An app that registered itself (§12). A user's connection to it is their `credentials` rows with its `client_id`. |
 | `audit_log`, `schedules`, `search_log`, `meta` | | §12. `meta` holds the Alembic revision and `analyzer_version`. |
 
 **Entry types:**
@@ -209,6 +210,8 @@ Postgres not benchmarked), a path-range query took 0.03 ms and renaming a 1,254-
   - The optional reason appears only in the change feed and the UI.
   - When a different claim replaces an entry, archive the old one and add a new one. The agent should prefer
     `update`.
+- **Move to another project** (admins). The item's change-feed rows go with it, so readers of the project it left keep
+  only a line that it moved.
 - **Searchable** means `archived_at IS NULL` on the entry and on every ancestor node, its project and its team.
 - **Purge (hard delete)** is for leaked secrets and legal requests: `admin purge_entry`.
   - Removes the row, its revisions and its links, and updates `term_df`.
@@ -557,9 +560,10 @@ neutralized, and a one-line "search Cairn before guessing" reminder follows.
 | `get` | auto-allowed | Batch read up to 20 refs. An entry gives its full body, keywords, rev and verified date. A node gives an outline: summary, ≤ 30 children, ≤ 30 entry headlines, counts. An archived ref gives a one-line tombstone. | `refs[]`, `history` |
 | `map` | auto-allowed | Stores, readable projects (with your role) and the node tree: refs, titles, one-line summaries, counts. | `store`, `root`, `depth`, `filter` |
 | `write` | **prompts** | Ops: `add`, `update`, `archive`, `unarchive`, `verify`, `move` (within a project), `create_node`, `update_node`, `promote` (a subagent's draft). The description states the write bar and the placement rule. | `op`, `node`/`project`/`ref`, `base_revision`, `entry{type, title, body, keywords, links[{to, reason}], unlink[]}`, `node_fields{…}`, `reason`, `distinct_from[]` |
+| `standing_instructions` | auto-allowed | What a session start injects, for clients without hooks (§10.1). Its budget is 20,000 bytes, since no hook cap applies. | — |
 | `admin` | **always prompts** | Ops: users, teams, team admins, projects, membership, API keys, flag/unflag, cross-project moves, purge. The description says: "Every call changes access or what other people see. Confirm with the user before calling." | `op`, op-specific fields |
 
-- **Output cap.** Every tool result is capped at 8,000 characters. `get` fills refs in order until the cap, then
+- **Output cap.** Every tool result but `standing_instructions` is capped at 8,000 characters. `get` fills refs in order until the cap, then
   leads its result with the refs it left out (`Returned 5 of 12 refs … Call get again for: <refs>`): agents skimmed
   past the same list at the end. `map` truncates with `more under <ref>` lines.
 - **`page`** writes the long form: `create` (markdown whose `## ` headings become sections), `add_section`,
@@ -610,7 +614,7 @@ neutralized, and a one-line "search Cairn before guessing" reminder follows.
 - to cite refs in replies, never in code or docs.
 
 A draft is in the harness report (§18). Amend it before use: drop the `*` prefix syntax, use `acme:e812` refs, say
-1–8 concepts with a default of 12, and use API keys instead of `cairn login`/OAuth.
+1–8 concepts with a default of 12, and use API keys instead of `cairn login`.
 
 **Session wrap-up** is a skill on both harnesses (Codex appears not to support MCP prompts; unverified), plus an MCP
 prompt for other clients. It distils a session into the entries that pass the write bar.
@@ -666,9 +670,9 @@ match.
   each message to `/mcp` (stateless JSON, so no session to carry). It resolves the server and token per message, so a
   server restarted under a long-running Desktop is started and found again.
 - **Startup context without hooks.** claude.ai chat in Desktop ignores server instructions and lists deferred tools
-  by their first sentence (checked 2026-11-02). So the relay adds a `standing_instructions` tool, answered locally
-  from `cairn inject`, whose first sentence says to call it before the first reply. It also appends the same context
-  to the server instructions on `initialize`, for stdio clients that honor them; the tool says to skip itself then.
+  by their first sentence (checked 2026-11-02). So the server has a `standing_instructions` tool, whose first sentence
+  says to call it before the first reply. The relay also appends the same context to the server instructions on
+  `initialize`, for stdio clients that honor them; the tool says to skip itself then.
 
 **`cairn local enable`** (or the installer's local option):
 
@@ -865,6 +869,9 @@ Provider notes:
 LISTEN/NOTIFY or session advisory locks). The app therefore works behind PgBouncer, Neon's pooler or Supavisor in
 transaction mode.
 
+**HTTPS** ends at the proxy in front. A hosted server believes the scheme and address that proxy forwards, whoever it
+is: nothing relies on the address, and without the scheme redirects would send tokens over plain HTTP.
+
 **State:**
 
 - Everything durable lives in Postgres, including web sessions as hashed credentials.
@@ -887,8 +894,27 @@ and a compare-and-set on a `meta` row picks the one that runs.
 
 - Passwords: scrypt (stdlib), with login throttling: 10 failures per account in 15 minutes, counted per replica.
 - API keys: SHA-256 hashed, shown once, prefixed, expiring, revocable, last use tracked.
+- OAuth, for MCP clients that can't be given an API key: below.
 - Token checks are cached for 30 s only on `initialize`, `server/discover` and `tools/list`; every `tools/call`
   re-checks.
+
+**Connecting an app (OAuth).** `CAIRN_PUBLIC_URL` turns it on; without it, and always in local mode, the endpoints
+don't exist. API keys stay for the CLI: its hooks run unattended and several at once, where a browser sign-in and
+rotating tokens would break them.
+
+- The MCP SDK serves the protocol (discovery, self-registration, PKCE); `app/oauth.py` keeps its state. The user
+  signs in to the web UI as usual and approves the app at `/ui/connect`, which names the host the app returns to,
+  since an app picks its own name. Only `https` addresses and the user's own device can be registered, so that host
+  is where the browser really goes. The URL carries the whole request and is checked again on approval, so nothing is
+  stored before then.
+- **A connection never has admin powers** (it is `no_admin`), and otherwise reads and writes what its user can. A
+  chat reads text from many places, and must not be able to change who sees what.
+- An access token lasts an hour and a refresh token 90 days, replaced on each use. A replaced one still works for a
+  minute, since clients retry and refresh concurrently; used later than that, it was copied, and the connection ends.
+- Users see their connections on the Admin page and end them there, which deletes their tokens. A new password ends
+  them all, since the old one let them in.
+- Registration is open to anyone, so what it can store is bounded: small records, a cap on apps nobody has approved,
+  and those are deleted after a day.
 
 **Also:**
 
@@ -927,8 +953,8 @@ It does five things:
 | | Claude Code | Codex | Claude Desktop |
 |---|---|---|---|
 | MCP | HTTP server `cairn`, `headersHelper: cairn auth header`, server-level `alwaysLoad: true` | `[mcp_servers.cairn]`: `url`, `http_headers_helper`, `startup_timeout_sec = 20`, optional `required = true` | `mcpServers.cairn` in `claude_desktop_config.json`: `cairn stdio --server URL` |
-| Permissions | allow rules for `search`, `get`, `map` only; `write` prompts (the first prompt offers "always allow"); `admin` is never added | `approval_mode`: `auto` for reads (read-only tools pass), `prompt` for `write` and `admin` | none: Desktop asks per tool |
-| Startup injection | SessionStart command hook (exec form) → `cairn inject` | SessionStart hook → `cairn inject`; you approve it once in `/hooks` | `standing_instructions` tool added by `cairn stdio`, plus the server instructions |
+| Permissions | allow rules for the read tools only; `write` prompts (the first prompt offers "always allow"); `admin` is never added | `approval_mode`: `auto` for reads (read-only tools pass), `prompt` for `write` and `admin` | none: Desktop asks per tool |
+| Startup injection | SessionStart command hook (exec form) → `cairn inject` | SessionStart hook → `cairn inject`; you approve it once in `/hooks` | the server's `standing_instructions` tool, plus the server instructions |
 | Pointer | one line in `~/.claude/CLAUDE.md`: search Cairn before non-trivial work, and save durable knowledge to it, not to local memory files | one line in `~/.codex/AGENTS.md` | none |
 | Wrap-up | `cairn-wrapup` skill | wrap-up skill | none |
 
@@ -1014,7 +1040,6 @@ starts at login.
 
 **Later:**
 
-- MCP OAuth for zero-install clients (claude.ai, ChatGPT connectors);
 - hosted git export;
 - a Windows service;
 - a Claude Code plugin;

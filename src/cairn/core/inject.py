@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, or_, select
@@ -208,8 +209,9 @@ def _not_shown(refs: list[str], room: int, complete: bool) -> str | None:
     return None
 
 
-def render(groups: list[InjectGroup], budget: int) -> str:
-    return render_report(groups, budget)[0]
+def render(groups: list[InjectGroup], budget: int, unreachable: Sequence[str] = ()) -> str:
+    text = render_report(groups, budget)[0]
+    return f"{text}\n(Cairn store unreachable: {', '.join(unreachable)})" if unreachable else text
 
 
 def render_report(groups: list[InjectGroup], budget: int) -> tuple[str, Sent]:

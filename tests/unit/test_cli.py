@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from cairn.cli import config, harness, hooks, local
-from cairn.cli.main import CONTEXT_TOOL, main
+from cairn.cli.main import main
 from cairn.gitremote import remote_of
 
 BIN = "/opt/my tools/cairn"
@@ -272,17 +272,15 @@ def test_stdio_relays_messages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     messages = [{"jsonrpc": "2.0", "id": 0, "method": "initialize"},
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                 {"jsonrpc": "2.0", "method": "notifications/x"},
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "standing_instructions"}},
                 {"jsonrpc": "2.0", "id": "a", "method": "denied"}]
     result = cli("stdio", cairn_home=tmp_path, stdin="\n".join(json.dumps(m) for m in messages) + "\n\n")
     server.shutdown()
     assert result.returncode == 0, result.stderr
     assert [json.loads(line) for line in result.stdout.splitlines()] == [
         {"jsonrpc": "2.0", "id": 0, "result": {"instructions": "guide\n\nstanding notes"}},
-        {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "search"}, CONTEXT_TOOL]}},
-        {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "standing notes"}]}},
+        {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "search"}]}},
         {"jsonrpc": "2.0", "id": "a", "error": {"code": -32603, "message": "Cairn: missing or invalid API key"}}]
-    paths = ["/mcp", "/api/v1/inject", "/mcp", "/mcp", "/api/v1/inject", "/mcp"]
+    paths = ["/mcp", "/api/v1/inject", "/mcp", "/mcp", "/mcp"]
     assert seen == [(path, "Bearer k", "application/json") for path in paths]
 
     set_remote()

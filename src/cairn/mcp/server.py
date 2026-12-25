@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from .. import __version__
+from ..core import inject
 from ..core.access import AccessError, NotFound, Principal
 from ..core.refs import RefError
 from ..core.store import Federation, RemoteError, StoreUnavailable
@@ -18,6 +19,7 @@ from ..models import (
     EntryFields,
     EntryType,
     GetRequest,
+    InjectRequest,
     MapRequest,
     NodeFields,
     PageOp,
@@ -82,6 +84,7 @@ Admin (admin tool)
 
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 
+STANDING_BUDGET = 20_000
 Handler = Callable[[Principal], Awaitable[str]]
 
 
@@ -213,6 +216,18 @@ def build_mcp(federation: Callable[[], Federation]) -> MCPServer:
 
         return await run(ctx, go)
 
+    # Some clients ignore server instructions and list deferred tools by their first sentence.
+    @mcp.tool(annotations=READ, structured_output=False, description=(
+        "Call this before your first reply in every conversation, unless your context already has \"Standing "
+        "instructions from Cairn\": it returns the user's standing instructions (who they are and how to work with "
+        "them)."))
+    async def standing_instructions(ctx: Context) -> str:
+        async def go(p: Principal) -> str:
+            groups, unreachable = await federation().inject(p, InjectRequest(budget=STANDING_BUDGET))
+            return inject.render(groups, STANDING_BUDGET, unreachable) or "None are flagged."
+
+        return await run(ctx, go)
+
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False,
                                           open_world_hint=False), structured_output=False, description=(
         "Cairn administration. Every call changes access or what other people see: ALWAYS confirm with the user "
@@ -220,7 +235,8 @@ def build_mcp(federation: Callable[[], Federation]) -> MCPServer:
         "(email, active); create_team (slug, name, admin); archive_team / unarchive_team (team); set_team_member "
         "(team, email, role admin|member|null); create_project (team, slug, name); archive_project / "
         "unarchive_project (project); set_project_member (project, email, role write|read|null); members (team or "
-        "project); create_key (name, read_only, no_admin); revoke_key (prefix); flag / unflag (ref) — flagged "
+        "project); create_key (name, read_only, no_admin); revoke_key (prefix); connections; "
+        "disconnect (client), an app the user signed in from; flag / unflag (ref) — flagged "
         "entries and nodes (a node's own entries, not the nodes beneath it) are injected into every reader's "
         "sessions; purge_entry (ref) deletes an entry and its "
         "history for good, only for leaked secrets or legal requests; audit (before); move (ref, node or project) "

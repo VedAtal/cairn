@@ -26,6 +26,7 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       CAIRN_STORE_ALIAS: ${CAIRN_STORE_ALIAS:-acme}
       CAIRN_SETUP_TOKEN: ${CAIRN_SETUP_TOKEN:-compose-setup-token}
+      CAIRN_PUBLIC_URL: http://localhost:8000
     ports: ["8000:8000"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]

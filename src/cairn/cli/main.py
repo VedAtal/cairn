@@ -32,15 +32,6 @@ from .config import (
     update_toml,
 )
 
-# For claude.ai chat, which ignores server instructions and shows deferred tools by their first sentence.
-CONTEXT_TOOL = {
-    "name": "standing_instructions",
-    "description": ("Call this before your first reply in every conversation, unless your context already has "
-                    "\"Standing instructions from Cairn\": it returns the user's standing instructions (who they "
-                    "are and how to work with them)."),
-    "inputSchema": {"type": "object", "properties": {}},
-    "annotations": {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False},
-}
 SOURCE = "git+https://github.com/VedAtal/cairn"  # not on PyPI
 # Tool installs ignore the lockfile and [tool.uv], so pin Python and the 7-day buffer.
 UV_TOOL_FLAGS = ["--managed-python", "--python", "3.14", "--exclude-newer", "7 days"]
@@ -57,7 +48,9 @@ def serve(host: str, port: int | None, local_mode: bool) -> None:
     from ..app.build import build_app
 
     port = port or 8000
-    uvicorn.run(build_app(port=port), host=host, port=port, log_config=None)
+    # A hosted server sits behind a proxy that ends HTTPS; without its headers, redirects would point at plain HTTP.
+    uvicorn.run(build_app(port=port), host=host, port=port, log_config=None,
+                forwarded_allow_ips=None if local_mode else "*")
 
 
 def auth_header(server: str | None) -> None:
@@ -69,12 +62,6 @@ def stdio(server: str | None) -> None:
         if not line.strip():
             continue
         message = json.loads(line)
-        method = message.get("method")
-        if method == "tools/call" and (message.get("params") or {}).get("name") == CONTEXT_TOOL["name"]:
-            hook = hooks.run(hooks.START_BUDGET, {})
-            text = hook["hookSpecificOutput"]["additionalContext"] or hook.get("systemMessage") or "None are flagged."
-            _send({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": text}]}})
-            continue
         try:
             # Per message, so a server restarted under a long-lived harness is started and found again.
             base, token = _connection(server)
@@ -82,13 +69,11 @@ def stdio(server: str | None) -> None:
         except FAILURES as exc:
             status, reply = 0, {"message": str(exc)}
         if isinstance(reply, dict) and "jsonrpc" in reply:
-            if method == "initialize" and "result" in reply:
-                # Stdio harnesses have no startup hook.
-                if context := hooks.run(hooks.START_BUDGET, {})["hookSpecificOutput"]["additionalContext"]:
-                    guide = reply["result"].get("instructions") or ""
-                    reply["result"]["instructions"] = f"{guide}\n\n{context}".lstrip()
-            elif method == "tools/list" and "result" in reply:
-                reply["result"]["tools"] = [*reply["result"].get("tools", []), CONTEXT_TOOL]
+            # Stdio harnesses have no startup hook.
+            if message.get("method") == "initialize" and "result" in reply and (
+                    context := hooks.run(hooks.START_BUDGET, {})["hookSpecificOutput"]["additionalContext"]):
+                guide = reply["result"].get("instructions") or ""
+                reply["result"]["instructions"] = f"{guide}\n\n{context}".lstrip()
             _send(reply)
         elif "id" in message:
             _send({"jsonrpc": "2.0", "id": message["id"],

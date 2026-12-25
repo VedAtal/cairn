@@ -3,7 +3,7 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ..db.schema import (
@@ -11,6 +11,7 @@ from ..db.schema import (
     credentials,
     entries,
     nodes,
+    oauth_clients,
     project_members,
     projects,
     team_members,
@@ -19,12 +20,13 @@ from ..db.schema import (
 )
 from ..gitremote import normalize
 from .access import AccessError, NotFound, Principal, Scope
-from .accounts import hash_token, password_link
+from .accounts import disconnect, hash_token, password_link
 from .refs import Ref, RefError, parse
 from .write import _SLUG as SLUG
 from .write import WriteError, _check_secrets, _log, clean, get_entry, get_node, move, now, purge_entry
 
 KEY_PREFIX = "cairn_pat_"
+AUDIT_PAGE = 100
 
 
 def _check_slug(slug: str) -> None:
@@ -53,8 +55,9 @@ async def principal_for_key(conn: AsyncConnection, token: str) -> Principal | No
     row = (await conn.execute(
         select(credentials.c.scopes, users.c.id, users.c.is_instance_admin)
         .join(users, users.c.id == credentials.c.user_id)
-        .where(credentials.c.sha256 == hash_token(token), credentials.c.kind == "api_key",
-               credentials.c.revoked_at.is_(None), users.c.active)
+        .where(credentials.c.sha256 == hash_token(token), credentials.c.kind.in_(("api_key", "oauth_access")),
+               credentials.c.revoked_at.is_(None), users.c.active,
+               or_(credentials.c.expires_at.is_(None), credentials.c.expires_at > now()))
     )).first()
     if row is None:
         return None
@@ -165,9 +168,9 @@ async def _team_role(conn: AsyncConnection, team_id: int, user_id: int) -> str |
 
 OPS = ("whoami", "users", "create_user", "set_user_active", "create_team", "archive_team", "unarchive_team",
        "set_team_member", "create_project", "archive_project", "unarchive_project", "set_project_member", "members",
-       "keys", "create_key", "revoke_key", "flag", "unflag", "password_link", "teams", "purge_entry", "audit", "move",
-       "bind", "unbind")
-READS = ("whoami", "users", "teams", "keys", "members", "audit")
+       "keys", "create_key", "revoke_key", "connections", "disconnect", "flag", "unflag", "password_link",
+       "teams", "purge_entry", "audit", "move", "bind", "unbind")
+READS = ("whoami", "users", "teams", "keys", "connections", "members", "audit")
 
 
 async def run(conn: AsyncConnection, scope: Scope, alias: str, op: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -207,10 +210,22 @@ async def _run(conn: AsyncConnection, scope: Scope, alias: str, op: str, args: d
             credentials.c.user_id == user, credentials.c.kind == "api_key").order_by(credentials.c.id))
         return {"keys": [{**r._mapping, "created_at": str(r.created_at)[:19],
                           "revoked_at": r.revoked_at and str(r.revoked_at)[:19]} for r in rows]}
-    if op in ("create_key", "revoke_key"):
+    if op == "connections":
+        used = func.max(credentials.c.created_at).label("used")
+        rows = await conn.execute(
+            select(oauth_clients.c.id, oauth_clients.c.info, used)
+            .join(credentials, credentials.c.client_id == oauth_clients.c.id)
+            .where(credentials.c.user_id == user, credentials.c.kind == "oauth_refresh",
+                   credentials.c.expires_at > now())
+            .group_by(oauth_clients.c.id).order_by(used.desc()))
+        return {"connections": [{"client": r.id, "app": r.info.get("client_name", ""), "used": str(r.used)[:19]}
+                                for r in rows]}
+    if op in ("create_key", "revoke_key", "disconnect"):
         if narrowed:  # a narrowed key must not mint keys or cut off its owner's other keys
             raise AccessError("this key is narrowed (read_only or no_admin); manage keys with a full key",
                               "admin_required")
+        if op == "disconnect":
+            return {"disconnected": await disconnect(conn, user, _arg(args, "client")) > 0}
         if op == "create_key":
             scopes = {k: True for k in ("read_only", "no_admin") if args.get(k) is True}
             return {"api_key": await issue_key(conn, user, name=_arg(args, "name", required=False) or "",
@@ -223,7 +238,7 @@ async def _run(conn: AsyncConnection, scope: Scope, alias: str, op: str, args: d
     if op == "audit":
         scope.require_instance_admin()
         recent = (select(audit_log, users.c.email).join(users, users.c.id == audit_log.c.by)
-                  .order_by(audit_log.c.id.desc()).limit(100))
+                  .order_by(audit_log.c.id.desc()).limit(AUDIT_PAGE))
         if before := _arg(args, "before", int, required=False):
             recent = recent.where(audit_log.c.id < before)
         return {"audit": [{"id": r.id, "at": str(r.at)[:19], "by": r.email, "op": r.op, "detail": r.detail}

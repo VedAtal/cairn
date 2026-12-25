@@ -20,7 +20,7 @@ def test_health_and_hello(world: World) -> None:
 def test_key_required() -> None:
     resp = httpx.post(f"{SERVER}/api/v1/search", json={"concepts": ["x"]})
     assert resp.status_code == 401
-    assert resp.headers["www-authenticate"] == "Bearer"
+    assert resp.headers["www-authenticate"].startswith("Bearer resource_metadata=")
     Api("cairn_pat_not-a-real-key").post("/search", {"concepts": ["x"]}, status=401)
 
 
@@ -118,6 +118,19 @@ def test_inject_stays_within_budget(world: World) -> None:
     ):
         alice.admin("flag", ref=eve.add(node, title, body))
     assert len(eve.post("/inject", {"budget": 600})["text"].encode()) <= 600
+
+
+def test_an_uploaded_pdf_is_found_by_its_text(world: World) -> None:
+    bob = Api(world.bob)
+    node = bob.node(world.billing, "rest_pdfs", "Contracts", "Signed vendor contracts.")
+    text = b"BT /F1 12 Tf 20 100 Td (Quokkapay renews every April) Tj ET"
+    pdf = (b"%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+           b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1<</Type/Font"
+           b"/Subtype/Type1/BaseFont/Helvetica>>>>>>>>endobj\n4 0 obj<</Length %d>>stream\n%s\nendstream endobj\n"
+           b"trailer<</Root 1 0 R>>\n%%%%EOF" % (len(text), text))
+    up = bob.http.post("/files", params={"page": node, "name": "quokkapay.pdf"}, content=pdf)
+    assert up.status_code == 200, up.text
+    assert [h["ref"] for h in bob.post("/search", {"concepts": ["quokkapay"]})["hits"]] == [up.json()["ref"]]
 
 
 def test_hosted_files_live_in_the_bucket_and_go_with_a_purge(world: World) -> None:

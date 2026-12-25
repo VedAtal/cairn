@@ -26,6 +26,7 @@ from ..mcp.server import build_mcp
 from ..routers import api, health
 from .gitmirror import GitMirror
 from .logging import setup_logging
+from .oauth import OAuth
 from .security import AuthMiddleware, token_matches
 from .settings import Settings
 
@@ -88,6 +89,8 @@ def build_app(settings: Settings | None = None, port: int | None = None) -> Fast
     app.state.settings, app.state.engine, app.state.federation, app.state.ready = settings, engine, federation, False
     app.state.local_port = port if local else None
     app.state.git = git
+    oauth = OAuth(engine, settings.public_url) if settings.public_url and not local else None
+    app.state.oauth = oauth
 
     async def authenticate(token: str) -> Principal | None:
         if local:
@@ -96,11 +99,14 @@ def build_app(settings: Settings | None = None, port: int | None = None) -> Fast
         async with engine.connect() as conn:
             return await admin.principal_for_key(conn, token)
 
-    app.add_middleware(AuthMiddleware, authenticate=authenticate, local_port=port if local else None)
+    app.add_middleware(AuthMiddleware, authenticate=authenticate, local_port=port if local else None,
+                       challenge=oauth.challenge if oauth else "Bearer")
     _errors(app)
     app.include_router(health.router)
     app.include_router(api.router)
     app.include_router(ui.router)
+    if oauth:
+        app.router.routes.extend(oauth.routes())
     app.mount("/ui/static/{version}", StaticFiles(directory=ui.base.HERE / "static"), name="static")
     app.add_api_route("/", lambda: RedirectResponse("/ui"), include_in_schema=False)
     app.add_exception_handler(ui.base.LoginRequired, lambda request, exc: ui.base.login_redirect(request))

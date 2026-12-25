@@ -22,8 +22,5 @@
 {% elif not error %}
 <p class="muted">No changes{% if before %} before this point{% endif %}.</p>
 {% endif %}
-<p class="row">
-  {% if before %}<a href="?store={{ store|urlencode }}">Newest</a>{% endif %}
-  {% if older %}<a href="?store={{ store|urlencode }}&amp;before={{ older }}">Older</a>{% endif %}
-</p>
+{% include "older.html" %}
 {% endblock %}

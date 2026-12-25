@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% set me = none %}{# no site menu: someone here came from an app, often on a phone #}
+{% block title %}Connect an app · Cairn{% endblock %}
+{% block main_class %}narrow{% endblock %}
+{% block content %}
+{% if app %}
+<h1>Connect {{ app }}?</h1>
+<p>It will read and write what you can in Cairn, as <strong>{{ who }}</strong>. It can't manage people, projects or keys.</p>
+<p>You'll go back to <strong>{{ host }}</strong>. Apps choose their own names, so connect only if you just started this
+  yourself and recognize that place.</p>
+<form method="post" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit" name="answer" value="connect">Connect</button>
+  <button type="submit" name="answer" value="cancel" class="danger">Cancel</button>
+</form>
+{% else %}
+<h1>This request isn't valid</h1>
+<p class="error">The app isn't registered here, or it asked to return somewhere it didn't register. Start again from the app.</p>
+{% endif %}
+{% endblock %}

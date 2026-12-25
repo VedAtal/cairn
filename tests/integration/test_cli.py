@@ -332,7 +332,8 @@ def test_setup_claude(cli: Cli, world: World) -> None:
     assert settings["hooks"]["SubagentStart"] == [{"hooks": starts}]
     assert settings["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [hook]}]
     allow = settings["permissions"]["allow"]
-    assert sorted(allow) == ["Bash(ls:*)", "mcp__cairn__get", "mcp__cairn__map", "mcp__cairn__search"]
+    assert sorted(allow) == ["Bash(ls:*)", "mcp__cairn__get", "mcp__cairn__map", "mcp__cairn__search",
+                             "mcp__cairn__standing_instructions"]
     skill = (claude / "skills" / "cairn-wrapup" / "SKILL.md").read_text()
     front = skill.split("---")[1]
     assert skill.startswith("---\n") and "name:" in front and "description:" in front

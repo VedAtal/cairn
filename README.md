@@ -78,6 +78,7 @@ services:
 | `CAIRN_DB__URL` | Postgres URL (required) |
 | `CAIRN_DB__MIGRATE_URL` | direct connection for migrations, if `CAIRN_DB__URL` goes through a pooler |
 | `CAIRN_STORE_ALIAS` | the store name in refs, e.g. `acme` |
+| `CAIRN_PUBLIC_URL` | the server's own `https://` address; lets apps sign in with OAuth (below) |
 | `CAIRN_SETUP_TOKEN` | one-time setup token; unset, one is logged at first start |
 
 Then create the instance admin and keep its API key:
@@ -85,6 +86,15 @@ Then create the instance admin and keep its API key:
 ```sh
 cairn remote bootstrap https://cairn.acme.dev --token <setup token> --email you@acme.dev
 ```
+
+### Connect an app without installing anything
+
+With `CAIRN_PUBLIC_URL` set, claude.ai, the Claude phone apps and other MCP clients connect to
+`https://cairn.acme.dev/mcp` by signing in: each person logs in with their Cairn password and approves the app, which
+then reads and writes as them, without admin powers. In Claude, add it as a custom connector and choose OAuth.
+
+Never give a shared connector an API key: on Claude's Team and Enterprise plans everyone in the organization uses the
+one key, so they would all act as its owner.
 
 To try it: `make server` (or `docker compose up server`) runs one on http://localhost:8000 with the setup token
 `compose-setup-token`; see `.env.example`.

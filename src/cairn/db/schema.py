@@ -219,6 +219,16 @@ write_ops = Table(
     Index(None, "at"),
 )
 
+# Apps that registered themselves; anyone can, so a row here grants nothing until a user approves it.
+oauth_clients = Table(
+    "oauth_clients",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("info", JSON, nullable=False),
+    Column("created_at", TS, nullable=False),
+    Column("approved_at", TS),
+)
+
 credentials = Table(
     "credentials",
     metadata,
@@ -229,10 +239,13 @@ credentials = Table(
     Column("token_prefix", String(24), nullable=False),
     Column("name", String(100), nullable=False, default=""),
     Column("scopes", JSON, nullable=False, default=dict),
+    Column("client_id", String(64), ForeignKey("oauth_clients.id", ondelete="CASCADE")),
+    Column("detail", JSON),  # what an OAuth code must be exchanged with
     Column("created_at", TS, nullable=False),
     Column("expires_at", TS),
     Column("last_used_at", TS),
     Column("revoked_at", TS),
+    Index(None, "client_id"),
 )
 
 links = Table(

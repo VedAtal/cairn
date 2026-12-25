@@ -10,7 +10,7 @@ from .conftest import SERVER, World, email, mcp_session, mcp_text
 async def test_tools_and_instructions(world: World) -> None:
     async with mcp_session(world.bob) as s:
         tools = {t.name: t for t in (await s.list_tools()).tools}
-    assert set(tools) == {"search", "get", "map", "write", "page", "admin"}
+    assert set(tools) == {"search", "get", "map", "write", "page", "admin", "standing_instructions"}
     assert tools["search"].meta == {"anthropic/alwaysLoad": True}
     assert tools["search"].annotations.read_only_hint and not tools["write"].annotations.read_only_hint  # type: ignore[union-attr]
     assert "ALWAYS confirm with the user" in (tools["admin"].description or "")
@@ -19,6 +19,11 @@ async def test_tools_and_instructions(world: World) -> None:
 async def test_mcp_requires_key() -> None:
     resp = httpx.post(f"{SERVER}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert resp.status_code == 401
+
+
+async def test_redirects_stay_on_https_behind_a_proxy(world: World) -> None:
+    resp = httpx.post(f"{SERVER}/mcp/", headers={"Authorization": f"Bearer {world.bob}", "X-Forwarded-Proto": "https"})
+    assert resp.is_redirect and resp.headers["location"].startswith("https://")  # the client resends its token there
 
 
 async def test_tool_flow(world: World) -> None:

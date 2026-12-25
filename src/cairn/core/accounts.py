@@ -7,8 +7,9 @@ import hmac
 import secrets
 import time
 from datetime import timedelta
+from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ..db.schema import credentials, users
@@ -42,14 +43,15 @@ def verify_password(password: str, stored: str | None) -> bool:
     return algo == "scrypt" and stored is not None and hmac.compare_digest(got, base64.b64decode(key))
 
 
-async def _issue(conn: AsyncConnection, user_id: int, kind: str, ttl: timedelta) -> str:
+async def issue(conn: AsyncConnection, user_id: int, kind: str, ttl: timedelta, **extra: Any) -> str:
     token = secrets.token_urlsafe(32)
-    await conn.execute(credentials.insert().values(user_id=user_id, kind=kind, sha256=hash_token(token),
-                                                   token_prefix=token[:8], created_at=now(), expires_at=now() + ttl))
+    await conn.execute(credentials.insert().values(
+        user_id=user_id, kind=kind, sha256=hash_token(token), token_prefix=token[:8], created_at=now(),
+        expires_at=now() + ttl, **extra))
     return token
 
 
-async def _consume(conn: AsyncConnection, token: str, kind: str) -> int | None:
+async def consume(conn: AsyncConnection, token: str, kind: str) -> int | None:
     row = (await conn.execute(update(credentials).where(
         credentials.c.sha256 == hash_token(token), credentials.c.kind == kind, credentials.c.revoked_at.is_(None),
         credentials.c.expires_at > now(),
@@ -79,7 +81,7 @@ async def login(conn: AsyncConnection, email: str, password: str) -> str | None:
         _failures.setdefault(email, []).append(time.monotonic())
         return None
     _failures.pop(email, None)
-    return await _issue(conn, user.id, "web_session", SESSION_TTL)
+    return await issue(conn, user.id, "web_session", SESSION_TTL)
 
 
 async def session_principal(conn: AsyncConnection, token: str) -> Principal | None:
@@ -96,31 +98,37 @@ async def logout(conn: AsyncConnection, token: str) -> None:
                                                  credentials.c.kind == "web_session").values(revoked_at=now()))
 
 
+async def disconnect(conn: AsyncConnection, user_id: int, client_id: str | None = None) -> int:
+    which = credentials.c.client_id == client_id if client_id is not None else credentials.c.client_id.is_not(None)
+    return (await conn.execute(delete(credentials).where(credentials.c.user_id == user_id, which))).rowcount
+
+
 async def password_link(conn: AsyncConnection, user_id: int) -> str:
     await conn.execute(update(credentials).where(credentials.c.user_id == user_id, credentials.c.kind == "password_set",
                                                  credentials.c.revoked_at.is_(None)).values(revoked_at=now()))
-    return f"/ui/set-password?token={await _issue(conn, user_id, 'password_set', LINK_TTL)}"
+    return f"/ui/set-password?token={await issue(conn, user_id, 'password_set', LINK_TTL)}"
 
 
 async def set_password(conn: AsyncConnection, token: str, password: str) -> int:
     if len(password) < MIN_PASSWORD:
         raise WriteError(f"use at least {MIN_PASSWORD} characters")
-    user_id = await _consume(conn, token, "password_set")
+    user_id = await consume(conn, token, "password_set")
     if user_id is None:
         raise AccessError("this link is invalid or expired; ask your admin for a new one", "bad_token")
     hashed = await asyncio.to_thread(hash_password, password)  # scrypt off the event loop
     await conn.execute(update(users).where(users.c.id == user_id).values(password_hash=hashed))
     await conn.execute(update(credentials).where(credentials.c.user_id == user_id,
                                                  credentials.c.kind == "web_session").values(revoked_at=now()))
+    await disconnect(conn, user_id)  # apps were let in with the old password
     return user_id
 
 
 async def ui_ticket(conn: AsyncConnection, principal: Principal) -> str:
     if principal.read_only or principal.no_admin:  # a session carries full powers; a narrowed key mustn't mint one
         raise AccessError("narrowed keys can't open a UI session", "admin_required")
-    return await _issue(conn, principal.user_id, "ui_ticket", TICKET_TTL)
+    return await issue(conn, principal.user_id, "ui_ticket", TICKET_TTL)
 
 
 async def redeem_ticket(conn: AsyncConnection, ticket: str) -> str | None:
-    user_id = await _consume(conn, ticket, "ui_ticket")
-    return await _issue(conn, user_id, "web_session", SESSION_TTL) if user_id else None
+    user_id = await consume(conn, ticket, "ui_ticket")
+    return await issue(conn, user_id, "web_session", SESSION_TTL) if user_id else None

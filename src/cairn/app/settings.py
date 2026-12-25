@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     blobs: BlobSettings = BlobSettings()
     store_alias: str = "cairn"
     setup_token: str | None = None
+    public_url: str | None = None  # where people reach this server; apps can sign in with OAuth once it's set
     log_level: str = "INFO"
     status_ttl_days: int = 30
     json_logs: bool = False

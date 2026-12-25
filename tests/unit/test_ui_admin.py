@@ -115,3 +115,27 @@ async def test_api_keys_can_be_created_and_revoked(hosted_ui: UI) -> None:
     resp = await hosted_ui.client.post("/api/v1/admin", headers={"Authorization": f"Bearer {key[1]}"},
                                        json={"op": "whoami"})
     assert resp.status_code == 401
+
+
+async def test_archiving_a_team_hides_its_projects_and_is_audited(hosted_ui: UI) -> None:
+    project, _ = await seed(hosted_ui)
+    await hosted_ui.login()
+
+    async def readable() -> bool:
+        return project in str(await api(hosted_ui, "map"))
+
+    assert await readable()
+    archived = await post(hosted_ui, "/ui/admin", op="archive_team", team="eng")
+    assert "Archived eng." in archived and "<option>eng</option>" not in archived  # no new projects in it
+    assert not await readable()
+    assert "Restored eng." in await post(hosted_ui, "/ui/admin", op="unarchive_team", team="eng")
+    assert await readable()
+    log = (await hosted_ui.client.get("/ui/audit")).text
+    assert log.index("unarchive_team") < log.index(">archive_team") < log.index("create_project")
+
+    key = (await admin(hosted_ui, "create_user", email="mia@acme.dev"))["api_key"]
+    hosted_ui.api_token = key
+    await hosted_ui.login()
+    refused = (await hosted_ui.client.get("/ui/audit")).text
+    assert "instance admin required" in refused and "create_team" not in refused
+    assert "Audit log" not in (await hosted_ui.client.get("/ui/admin")).text

@@ -136,6 +136,15 @@ async def world(tmp_path: Path) -> AsyncIterator[World]:
 
 @pytest.fixture(scope="session")
 def pg_url() -> Iterator[str]:
+    yield from _pg_database()
+
+
+@pytest.fixture
+def fresh_pg_url() -> Iterator[str]:
+    yield from _pg_database()
+
+
+def _pg_database() -> Iterator[str]:
     base = os.environ.get("CAIRN_TEST_PG_URL")
     if not base:
         pytest.skip("CAIRN_TEST_PG_URL is not set")
@@ -231,16 +240,22 @@ async def local_ui(tmp_path: Path) -> AsyncIterator[UI]:
         yield ui
 
 
-@pytest.fixture
-async def hosted_ui(tmp_path: Path) -> AsyncIterator[UI]:
-    """A hosted-mode server on SQLite, bootstrapped: `api_token` is the instance admin's API key."""
+@asynccontextmanager
+async def hosted_app(db_url: str, public_url: str | None = None) -> AsyncGenerator[UI]:
+    """A hosted-mode server, bootstrapped: `api_token` is the instance admin's API key."""
     from cairn.app.settings import DBSettings, Settings
 
-    settings = Settings(mode="hosted", db=DBSettings(url=sqlite_url(tmp_path)), store_alias=ALIAS,
-                        setup_token=SETUP_TOKEN)
-    async with ui_app(settings, None, "http://testserver") as ui:
+    settings = Settings(mode="hosted", db=DBSettings(url=db_url), store_alias=ALIAS, setup_token=SETUP_TOKEN,
+                        public_url=public_url)
+    async with ui_app(settings, None, public_url or "http://testserver") as ui:
         body = (await ui.client.post("/api/v1/bootstrap", json={"token": SETUP_TOKEN, "email": "root@acme.dev",
                                                                  "name": "Root"})).json()
         ui.api_token = body["api_key"]
         ui.app.state.password_link = body["password_link"]
+        yield ui
+
+
+@pytest.fixture
+async def hosted_ui(tmp_path: Path) -> AsyncIterator[UI]:
+    async with hosted_app(sqlite_url(tmp_path)) as ui:
         yield ui

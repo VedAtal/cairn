@@ -7,6 +7,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ..core.access import Principal
+from ..core.admin import AUDIT_PAGE
+from ..core.store import RemoteError
 from ..core.write import slugify
 from ..models import AdminRequest, Archived, Change, WriteRequest
 from ..routers.api import federation
@@ -15,14 +17,17 @@ from .base import form, problem, render, user
 router = APIRouter(prefix="/ui")
 PAGE = 50
 _FLAGS = ("read_only", "no_admin", "active")
-_PLACE = {"create_key": "account", "revoke_key": "account", "create_user": "users", "password_link": "users",
-          "set_user_active": "users", "create_team": "teams", "set_team_member": "team:{team}",
-          "create_project": "projects", "archive_project": "projects", "unarchive_project": "projects",
-          "set_project_member": "project:{project}"}
+_PLACE = {"create_key": "account", "revoke_key": "account", "disconnect": "account", "create_user": "users",
+          "password_link": "users", "set_user_active": "users", "create_team": "teams", "archive_team": "team:{team}",
+          "unarchive_team": "team:{team}", "set_team_member": "team:{team}", "create_project": "projects",
+          "archive_project": "projects", "unarchive_project": "projects", "set_project_member": "project:{project}"}
 _DONE = {"create_key": "Key created. Copy it now: it is shown only once.", "revoke_key": "Key revoked.",
-         "create_user": "Created {email}. Hand them this API key (shown only once) and set-password link.",
+         "disconnect": "Disconnected. The app can no longer use Cairn as you.",
+         "create_user": "Created {email}. Send them the set-password link. The API key, shown only once, is for "
+                        "the Cairn CLI.",
          "password_link": "New set-password link for {email}:", "set_user_active": "Updated {email}.",
-         "create_team": "Created team {team}.", "set_team_member": "Updated {email} in {team}.",
+         "create_team": "Created team {team}.", "archive_team": "Archived {team}.",
+         "unarchive_team": "Restored {team}.", "set_team_member": "Updated {email} in {team}.",
          "create_project": "Created project {project}.", "archive_project": "Archived {project}.",
          "unarchive_project": "Restored {project}.", "set_project_member": "Updated {email} in {project}."}
 
@@ -72,6 +77,19 @@ async def changes(request: Request, store: str | None = None, before: int | None
         error = problem(exc)
     older = rows[-1].seq if len(rows) == PAGE else None
     return render(request, "changes.html", store=store, rows=rows, before=before, older=older, error=error)
+
+
+@router.get("/audit")
+async def audit(request: Request, store: str | None = None, before: int | None = None) -> HTMLResponse:
+    p = await user(request)
+    store, rows, error = _store(request, store), list[dict[str, Any]](), None
+    try:
+        rows = (await federation(request).admin(p, AdminRequest(op="audit", store=store, args={
+            "before": before} if before else {}))).result["audit"]
+    except Exception as exc:
+        error = problem(exc)
+    older = rows[-1]["id"] if len(rows) == AUDIT_PAGE else None
+    return render(request, "audit.html", store=store, rows=rows, before=before, older=older, error=error)
 
 
 @router.get("/archived")
@@ -153,7 +171,11 @@ async def _admin(request: Request, p: Principal, store: str, notice: dict[str, A
         listing = (await call("teams"))["teams"]
     except Exception as exc:
         return render(request, "admin.html", store=store, error=problem(exc), notice=notice)
-    slugs = [t["slug"] for t in listing]
+    try:
+        connections = (await call("connections"))["connections"]
+    except RemoteError:  # a remote from before apps could connect
+        connections = []
+    slugs, archived_teams = [t["slug"] for t in listing], [t["slug"] for t in listing if t["archived"]]
     teams = {slug: await members(team=slug) for slug in slugs}
     admin_of = [t["slug"] for t in listing if t["admin"]]
     managed = [(pr, await members(project=pr["ref"])) for t in listing if t["admin"] for pr in t["projects"]]
@@ -161,5 +183,6 @@ async def _admin(request: Request, p: Principal, store: str, notice: dict[str, A
              *(["users"] if who["instance_admin"] else []), *(["projects"] if admin_of else [])}
     if notice and notice["at"] not in shown:
         notice["at"] = "top"
-    return render(request, "admin.html", store=store, notice=notice, who=who, keys=keys, users=users, teams=teams,
-                  admin_of=admin_of, managed=managed)
+    return render(request, "admin.html", store=store, notice=notice, who=who, keys=keys, connections=connections,
+                  connect_url=oauth.resource if (oauth := request.app.state.oauth) else None,
+                  archived_teams=archived_teams, users=users, teams=teams, admin_of=admin_of, managed=managed)

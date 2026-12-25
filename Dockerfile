@@ -16,6 +16,7 @@ COPY tests ./tests
 CMD ["pytest", "-q"]
 
 FROM base AS server
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends poppler-utils && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home cairn
 USER cairn
 EXPOSE 8000

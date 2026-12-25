@@ -101,9 +101,8 @@ async def inject(request: Request, body: InjectRequest) -> InjectResponse:
         g for g, k in zip(groups, assign(groups, body.parts), strict=True) if k == body.part]
     if body.only is not None:
         mine = [g for g in mine if key(g) in body.only]
-    text = render(mine, body.budget) if body.render else ""
-    if body.render and unreachable and not body.part and body.only is None:
-        text += f"\n(Cairn store unreachable: {', '.join(unreachable)})"
+    lead = not body.part and body.only is None
+    text = render(mine, body.budget, unreachable if lead else ()) if body.render else ""
     # The page digests and the command rules cover every part, so a part's answer still speaks for the session.
     return InjectResponse(text=text, groups=[] if body.render else mine, pages=pages(groups), actions=actions(groups))
 

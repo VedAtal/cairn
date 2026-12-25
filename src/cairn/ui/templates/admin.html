@@ -4,6 +4,7 @@
 {% block head %}{% include "admin_style.html" %}{% endblock %}
 {% block content %}
 <h1>Admin</h1>
+{% if who and who.instance_admin %}<p class="small"><a href="/ui/audit?store={{ store|urlencode }}">Audit log</a></p>{% endif %}
 {% include "admin_stores.html" %}
 <div id="admin" class="stack" hx-target="#admin" hx-select="#admin" hx-swap="outerHTML">
 {{ m.flash("top") }}
@@ -40,6 +41,24 @@
       <label class="check small"><input type="checkbox" name="no_admin" value="true"> no admin</label>
       <button type="submit">Create key</button>
     {% endcall %}
+    {% if connect_url %}<p class="small muted">To use Cairn from Claude without installing anything, add
+      <code>{{ connect_url }}</code> as a custom connector and choose OAuth.</p>{% endif %}
+    {% if connections %}
+    <table>
+      <thead><tr><th>Connected app</th><th>Last active</th><th></th></tr></thead>
+      <tbody>
+      {% for c in connections %}
+        <tr>
+          <td>{{ c.app or "Unnamed app" }}</td>
+          <td class="muted small">{{ c.used }}</td>
+          <td>{% call m.post("disconnect", "Disconnect this app? It stops working until you connect it again.") %}
+              <input type="hidden" name="client" value="{{ c.client }}"><button class="danger" type="submit">Disconnect</button>
+            {% endcall %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
   </div>
 </section>
 
@@ -85,7 +104,13 @@
   {{ m.flash("teams") }}
   {% for slug, members in teams.items() %}
   <div class="card stack">
-    <div class="row"><strong>{{ slug }}</strong>{% if who.teams.get(slug) %} <span class="badge">{{ who.teams[slug] }}</span>{% endif %}</div>
+    <div class="row"><strong>{{ slug }}</strong>{% if who.teams.get(slug) %} <span class="badge">{{ who.teams[slug] }}</span>{% endif %}
+      {% if slug in archived_teams %}<span class="badge">archived</span>{% endif %}
+      {% if who.instance_admin %}<span class="end">{% if slug in archived_teams %}{% call m.post("unarchive_team") %}
+        <input type="hidden" name="team" value="{{ slug }}"><button class="secondary" type="submit">Unarchive</button>
+      {% endcall %}{% else %}{% call m.post("archive_team", "Archive this team? Nobody can read its projects until it is unarchived.") %}
+        <input type="hidden" name="team" value="{{ slug }}"><button class="danger" type="submit">Archive</button>
+      {% endcall %}{% endif %}</span>{% endif %}</div>
     {{ m.flash("team:" ~ slug) }}
     {% if members is string %}<p class="error small">{{ members }}</p>{% else %}
     <table>
@@ -166,7 +191,7 @@
   <div class="card stack">
     <h3>New project</h3>
     {% call m.post("create_project") %}
-      <select name="team" aria-label="team">{% for s in admin_of %}<option>{{ s }}</option>{% endfor %}</select>
+      <select name="team" aria-label="team">{% for s in admin_of if s not in archived_teams %}<option>{{ s }}</option>{% endfor %}</select>
       <input name="slug" placeholder="slug" aria-label="slug" required pattern="[a-z0-9_]{1,48}">
       <input name="name" placeholder="name" aria-label="name">
       <button type="submit">Create project</button>
