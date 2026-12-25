@@ -495,13 +495,13 @@ async def move(conn: AsyncConnection, scope: Scope, kind: str, item_id: int, tar
         _live(node)
         project_id = _crossing(scope, node.project_id, target.project_id, across)
         await conn.execute(update(entries).where(entries.c.id == item_id).values(node_id=target.id))
-        await _log(conn, node.project_id, f"e{item_id}", "move", user, f"to n{target.id}")
         if project_id != node.project_id:
             await _rehome(conn, node.project_id, project_id, [], [item_id])
             if entry.archived_at is None:
                 await conn.execute(update(entries).where(entries.c.id == item_id).values(is_searchable=True))
                 await _apply_df(conn, project_id, _delta(_entry_tokens(entry._mapping), +1))
             await _log(conn, project_id, f"e{item_id}", "move", user, f"from n{node.id}")
+        await _log(conn, node.project_id, f"e{item_id}", "move", user, f"to n{target.id}")
         return
     node = await get_node(conn, scope, item_id, lock=True)
     await _guard(conn, scope, node, subtree=True)
@@ -521,7 +521,7 @@ async def move(conn: AsyncConnection, scope: Scope, kind: str, item_id: int, tar
     if project_id != node.project_id:
         held = (await conn.execute(select(entries.c.id).where(entries.c.node_id.in_(moved)))).scalars().all()
         await _rehome(conn, node.project_id, project_id, moved, list(held))
-        await _log(conn, node.project_id, f"n{item_id}", "move", user, f"to another project: {new_path}")
+        await _log(conn, node.project_id, f"n{item_id}", "move", user, "to another project")
     await refresh_searchable(conn, project_id, new_path)
     await _log(conn, project_id, f"n{item_id}", "move", user, f"to {new_path}")
 
@@ -549,6 +549,14 @@ async def _rehome(conn: AsyncConnection, source: int, target: int, node_ids: lis
     owned = ((links.c.from_kind == "e") & links.c.from_id.in_(entry_ids)) | (
         (links.c.from_kind == "n") & links.c.from_id.in_(node_ids))
     await conn.execute(update(links).where(owned).values(project_id=target))
+    # Their log rows hold titles, which readers of the project they left must no longer see.
+    refs = [f"n{i}" for i in node_ids] + [f"e{i}" for i in entry_ids]
+    await conn.execute(update(change_log).where(change_log.c.project_id == source, change_log.c.ref.in_(refs))
+                       .values(project_id=target))
+    for n in (await conn.execute(select(nodes.c.id, nodes.c.path).where(nodes.c.id.in_(node_ids)))).all():
+        await conn.execute(update(change_log).where(  # these name the page's path, which was in the project it left
+            change_log.c.project_id == target, change_log.c.ref == f"n{n.id}",
+            change_log.c.op.in_(("create_node", "move"))).values(summary=n.path))
 
 
 async def _reparent(conn: AsyncConnection, node: Row[Any], parent_id: int | None, new_path: str, depth: int,

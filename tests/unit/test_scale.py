@@ -98,6 +98,10 @@ async def test_moves_across_projects_are_admin_only_and_keep_the_index_exact(org
     linker = (await w.write(org.writer, "add", node=org.node, entry=EntryFields(
         type="general", title="Invoices are numbered per account", links=[LinkIn(to=kept, reason="same signer")],
     ))).ref
+    vault = await w.node(org.writer, org.node, "vault", "Vault")
+    await w.admin(org.admin, "move", ref=vault, node=landing)
+    summaries = [c.summary for c in await w.store.changes(org.reader, None, 50) if c.ref == vault]
+    assert summaries == ["to landing/vault", "to another project", "landing/vault"]  # not the path it had
     other = await w.project("eng", "other", {"wes@acme.dev": "write"})
     assert await outcome(w.write(org.writer, "move", ref=org.node, project=other)) == "invalid"
     assert await outcome(w.write(org.writer, "move", ref=org.node, project=payments)) == "not_found"
@@ -107,6 +111,9 @@ async def test_moves_across_projects_are_admin_only_and_keep_the_index_exact(org
     assert node.path == "billing" and [h.ref for h in await w.search(org.reader, "signature")] == [kept]
     assert (await w.store.search(org.reader, SearchRequest(concepts=["signature"], within=org.project))).hits == []
     assert (await w.get(org.writer, kept))[0].status == "not_found"  # wes can't read payments
+    left = [(c.ref, c.summary) for c in await w.store.changes(org.writer, None, 50)]
+    # Nor can he read what the log said about what moved there.
+    assert left == [(org.node, "to another project"), (vault, "to another project")]
     async with w.store.engine.connect() as conn:
         assert {r.project_id for r in await conn.execute(select(links))} == {int(payments.split(":p")[1])}
     await w.admin(org.admin, "move", ref=kept, node=landing)
