@@ -31,8 +31,8 @@
     <div class="tree" hx-get="/ui/rail?here={{ here|urlencode }}" hx-trigger="load" hx-swap="outerHTML"></div>
     <div class="railfoot">
       <span><span class="dotok"></span>{{ "Local server" if local else "Signed in" }}</span>
-      <span><a href="/ui/graph">Tree</a> · <a href="/ui/changes">Changes</a> · <a href="/ui/archived">Archived</a>
-        · <a href="/ui/admin">Admin</a></span>
+      <span class="links"><a href="/ui/graph">Tree</a><a href="/ui/changes">Changes</a><a href="/ui/archived">Archived</a>
+        <a href="/ui/admin">Admin</a></span>
       <form action="/ui/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="link" type="submit">Log out</button></form>
     </div>

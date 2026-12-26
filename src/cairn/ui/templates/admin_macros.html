@@ -1,15 +1,28 @@
-{% macro flash(at) %}{% if notice and notice.at == at %}
-<div class="notice{{ ' error' if notice.error }}" role="status">
-  {% if notice.error %}{{ notice.error }}{% else %}<span class="ok">{{ notice.text|linkrefs }}</span>
-  {% for label, value in notice.secrets or [] %}<div class="small muted">{{ label }}</div><div class="secret">{{ value }}</div>{% endfor %}
-  {% endif %}
+{% macro flash(at="") %}{% if notice and notice.get("at", "") == at %}
+<div class="notice{{ ' error' if notice.error }}" role="{{ 'alert' if notice.error else 'status' }}">
+  <strong>{{ notice.error or (notice.text ~ ".")|linkrefs }}</strong>
+  {% for label, value in notice.secrets or [] %}
+  <div class="stack"><span class="sm">{{ label }}</span>
+    <div class="secrets"><code class="secret">{{ value }}</code><button class="btn" type="button" data-copy="{{ value }}" data-copied="Copied">Copy</button></div></div>
+  {% endfor %}
 </div>
 {% endif %}{% endmacro %}
 
-{% macro post(op, confirm="") %}<form method="post" hx-post="" class="row"{% if confirm %} hx-confirm="{{ confirm }}"{% endif %}>
-  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="{{ op }}">{{ caller() }}
-</form>{% endmacro %}
+{% macro form(op, fields={}, confirm="", class="", auto=false) %}<form method="post" hx-post=""{% if class %} class="{{ class }}"{% endif %}{% if auto %} hx-trigger="change"{% endif %}{% if confirm %} hx-confirm="{{ confirm }}"{% endif %}>
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="{{ op }}">
+  {%- for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{{ caller() }}</form>{% endmacro %}
 
-{% macro roles(name, options, current="") %}<select name="{{ name }}" aria-label="role">
-  {% for o in options %}<option value="{{ o }}"{% if o == current %} selected{% endif %}>{{ o }}</option>{% endfor %}
-</select>{% endmacro %}
+{% macro options(choices, current) %}{% for value, label in choices %}<option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ label }}</option>{% endfor %}{% endmacro %}
+
+{% set ROLES = [("member", "Member"), ("admin", "Team admin")] %}
+{% set ACCESS = [("", "No access"), ("read", "Can read"), ("write", "Can write")] %}
+
+{# One stone for reading, two for writing, three for running the team. #}
+{% macro stones(n) %}<svg class="stones-ic" width="18" height="16" viewBox="0 0 18 16" aria-hidden="true">
+  {%- for cx, cy, rx, ry in [(9, 13, 7.2, 2.3), (9.6, 7.9, 5, 2), (8.6, 3.3, 3.2, 1.7)] %}<ellipse cx="{{ cx }}" cy="{{ cy }}" rx="{{ rx }}" ry="{{ ry }}"{% if loop.index <= n %} class="on"{% endif %}></ellipse>{% endfor -%}
+</svg>{% endmacro %}
+{% macro level(access) %}{{ stones({"read": 1, "write": 2, "admin": 3}.get(access, 0)) }}{% endmacro %}
+
+{% macro person(email, you=false, warning="") %}<span class="person"><strong>{{ names.people.get(email) or email }}</strong>{% if you %} <span class="mu">(you)</span>{% endif %}
+  {%- if names.people.get(email, email) != email %}<span class="sm mu">{{ email }}</span>{% endif %}
+  {%- if warning %}<span class="sm warn">{{ warning }}</span>{% endif %}</span>{% endmacro %}

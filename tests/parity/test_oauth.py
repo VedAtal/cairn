@@ -108,7 +108,7 @@ async def test_an_app_signs_in_as_its_user_until_disconnected(ui: UI) -> None:
     assert (await app.call("admin", op="create_team", args={"slug": "eng"})).startswith("error (admin_required)")
     assert await app.call("standing_instructions") == "None are flagged."
 
-    listed = (await ui.client.get("/ui/admin")).text
+    listed = (await ui.client.get("/ui/admin?view=account")).text
     client = re.search(r'name="client" value="([^"]+)"', listed)
     assert client
     await ui.client.post("/ui/admin", headers=ui.csrf(), data={"op": "disconnect", "client": client[1]})

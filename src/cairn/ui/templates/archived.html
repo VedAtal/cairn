@@ -1,12 +1,11 @@
 {% extends "base.html" %}
 {% import "admin_macros.html" as m with context %}
 {% block title %}Archived · Cairn{% endblock %}
-{% block head %}{% include "admin_style.html" %}{% endblock %}
 {% block content %}
 <h1>Archived</h1>
 {% include "admin_stores.html" %}
 <div id="archived" class="stack" hx-target="#archived" hx-select="#archived" hx-swap="outerHTML">
-  {{ m.flash("top") }}
+  {{ m.flash() }}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   {% if rows %}
   <table>

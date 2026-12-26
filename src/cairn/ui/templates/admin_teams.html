@@ -1,0 +1,103 @@
+{% for t in teams %}
+<section class="pane team" aria-labelledby="team-{{ t.slug }}">
+  <h2 class="h2" id="team-{{ t.slug }}">{{ t.name }}</h2>
+
+  {% if t.admin %}
+  {% if not t.projects %}<p class="empty">No projects yet. Create one, then choose who can read and write it.</p>{% endif %}
+  <div class="grid-wrap">
+  <table class="access">
+    <thead><tr><th>Person</th><th>Role</th>
+      {% for pr in t.projects %}<th><a href="/ui/r/{{ pr.ref }}">{{ pr.name }}</a></th>{% endfor %}<th><span class="vh">Remove</span></th></tr></thead>
+    <tbody>
+    {% for email, role in t.people %}
+    {% set row, name = loop.index, names.people.get(email) or email %}
+    <tr>
+      <td>{{ m.person(email, email == who.email, "Can't see anything yet" if email in t.idle) }}</td>
+      <td data-label="Role">
+        {%- if who.instance_admin and not alone %}{% call m.form("set_team_member", {"team": t.slug, "email": email}, auto=true) %}
+          <select name="role" id="role-{{ t.slug }}-{{ row }}" aria-label="{{ name }}'s role in {{ t.name }}">{{ m.options(m.ROLES, role) }}</select>
+        {% endcall %}{% else %}{{ "Team admin" if role == "admin" else "Member" }}{% endif -%}
+      </td>
+      {% if role == "admin" and t.projects %}
+      <td class="all" colspan="{{ t.projects|length }}"><span class="lv">{{ m.level("admin") }}Reads and writes every project</span></td>
+      {% else %}{% for pr in t.projects %}{% set access = t.access[pr.ref].get(email, "") %}
+      <td data-label="{{ pr.name }}">{% call m.form("set_project_member", {"project": pr.ref, "email": email}, class="lv", auto=true) %}
+        {{ m.level(access) }}<select name="role" id="access-{{ t.slug }}-{{ row }}-{{ loop.index }}" class="{{ 'none' if not access }}" aria-label="{{ name }}'s access to {{ pr.name }}">{{ m.options(m.ACCESS, access) }}</select>
+      {% endcall %}</td>
+      {% endfor %}{% endif %}
+      <td class="end">{% if not alone and (role != "admin" or who.instance_admin) %}
+        {% call m.form("set_team_member", {"team": t.slug, "email": email}, confirm="Remove " ~ name ~ " from " ~ t.name ~ "? They lose access to its projects right away.") %}
+        <button class="link" type="submit" aria-label="Remove {{ name }} from {{ t.name }}">Remove</button>{% endcall %}{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="{{ t.projects|length + 3 }}" class="mu">Nobody is in this team yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  <div class="more">
+    {% if not alone %}
+    <details name="more-{{ t.slug }}">
+      <summary class="btn">Add someone</summary>
+      {% call m.form("add_person", {"team": t.slug}, class="fields") %}
+        <label>Email <input type="email" name="email" required autocomplete="off"></label>
+        {% if who.instance_admin %}<label>Name, if they're new to Cairn <input name="name" autocomplete="off"></label>
+        <label>Role <select name="role">{{ m.options(m.ROLES, "member") }}</select></label>{% endif %}
+        {% for pr in t.projects %}<label class="for-member">{{ pr.name }} <select name="access:{{ pr.ref }}">{{ m.options(m.ACCESS, "") }}</select></label>{% endfor %}
+        <p class="sm mu for-admin">Team admins read and write every project.</p>
+        <button type="submit">Add to {{ t.name }}</button>
+      {% endcall %}
+    </details>
+    {% endif %}
+    <a class="btn" href="/ui/projects/new?team={{ (store ~ '/' ~ t.slug)|urlencode }}">New project</a>
+    <details name="more-{{ t.slug }}">
+      <summary class="btn">Archive{% if t.shelved %} or restore{% endif %}</summary>
+      <p class="sm mu">Nobody can read an archived project or team until it's restored. Nothing in it is deleted.</p>
+      <ul class="list">
+        {% for pr in t.projects %}<li class="sech">{{ pr.name }}
+          {% call m.form("archive_project", {"project": pr.ref}, confirm="Archive " ~ pr.name ~ "? Nobody can read it until you restore it.") %}<button class="danger" type="submit">Archive project</button>{% endcall %}</li>{% endfor %}
+        {% for pr in t.shelved %}<li class="sech"><span class="mu">{{ pr.name }}, archived</span>
+          {% call m.form("unarchive_project", {"project": pr.ref}) %}<button class="btn" type="submit">Restore project</button>{% endcall %}</li>{% endfor %}
+        {% if who.instance_admin %}<li class="sech">The whole {{ t.name }} team
+          {% call m.form("archive_team", {"team": t.slug}, confirm="Archive " ~ t.name ~ "? Nobody can read any of its projects until you restore it.") %}<button class="danger" type="submit">Archive team</button>{% endcall %}</li>{% endif %}
+      </ul>
+    </details>
+  </div>
+
+  {% else %}
+  {% if t.projects %}
+  <ul class="list">
+    {% for pr in t.projects %}{% set access = t.access[pr.ref].get(who.email, "") %}
+    <li class="sech"><a href="/ui/r/{{ pr.ref }}">{{ pr.name }}</a><span class="lv">{{ m.level(access) }}{{ {"read": "You can read", "write": "You can write"}.get(access, "No access") }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% set admins = t.people|selectattr(1, "equalto", "admin")|map(attribute=0)|list %}
+  <p class="empty">{% if not t.projects %}You can't see any of this team's projects yet. {% endif -%}
+    Ask {{ admins|join(" or ") if admins else "one of the team's admins" }} {{ "for more access" if t.projects else "to give you access" }}.</p>
+  {% endif %}
+</section>
+{% else %}
+<p class="empty">{{ "No teams yet. Create one to hold projects and the people who share them." if who.instance_admin
+  else "You aren't in a team yet. Ask whoever runs this server to add you to one." }}</p>
+{% endfor %}
+
+{% if who.instance_admin %}
+<div class="more">
+  <details name="more"{% if not teams %} open{% endif %}>
+    <summary class="btn">New team</summary>
+    {% call m.form("create_team", class="fields") %}
+      <label>Name <input name="name" required autocomplete="off"></label>
+      <label>Team admin's email <input type="email" name="admin" value="{{ who.email }}" required></label>
+      <button type="submit">Create team</button>
+    {% endcall %}
+  </details>
+  {% if shelved %}
+  <details name="more">
+    <summary class="btn">Archived teams ({{ shelved|length }})</summary>
+    <ul class="list">{% for t in shelved %}<li class="sech">{{ t.name }}
+      {% call m.form("unarchive_team", {"team": t.slug}) %}<button class="btn" type="submit">Restore team</button>{% endcall %}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+</div>
+{% endif %}

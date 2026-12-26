@@ -41,7 +41,7 @@ document.addEventListener("click", (e) => {
   const copy = e.target.closest("[data-copy]");
   if (copy) {
     navigator.clipboard.writeText(copy.dataset.copy);
-    copy.textContent = `Copied ${copy.dataset.copy}`;
+    copy.textContent = copy.dataset.copied || `Copied ${copy.dataset.copy}`;
   }
   if (!e.target.closest("[data-theme]")) return;
   const root = document.documentElement;

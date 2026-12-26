@@ -1,0 +1,21 @@
+<p class="lede">Everyone with an account here. Add new people from the team they'll join.</p>
+<div class="pane grid-wrap">
+<table class="people">
+  <thead><tr><th>Person</th><th>Teams</th><th><span class="vh">Actions</span></th></tr></thead>
+  <tbody>
+  {% for u in people %}
+  <tr{% if not u.active %} class="off"{% endif %}>
+    <td>{{ m.person(u.email, u.email == who.email) }}</td>
+    <td>{% if not u.active %}Deactivated, can't sign in{% elif u.teams %}{% for name, role in u.teams %}{{ name }}{% if role == "admin" %} <span class="mu">(admin)</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
+      {%- else %}<span class="warn">Not in a team, so they see nothing</span>{% endif %}
+      {%- if u.is_instance_admin %}<div class="sm mu">Runs this server, so reads and writes everything</div>{% endif %}</td>
+    <td class="end"><div class="row">
+      {% if u.active %}{% call m.form("password_link", {"email": u.email}) %}<button class="btn" type="submit">Set-password link</button>{% endcall %}{% endif %}
+      {% if u.email != who.email %}{% call m.form("set_user_active", {"email": u.email, "active": "false" if u.active else "true"}, confirm="Deactivate " ~ u.name ~ "? They're signed out everywhere, and their keys and apps stop working." if u.active else "") %}
+      <button class="{{ 'danger' if u.active else 'btn' }}" type="submit">{{ "Deactivate" if u.active else "Reactivate" }}</button>{% endcall %}{% endif %}
+    </div></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

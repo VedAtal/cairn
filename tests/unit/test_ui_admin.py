@@ -62,38 +62,55 @@ async def test_archived_lists_and_unarchives(hosted_ui: UI) -> None:
     assert 'class="notice error"' in again
 
 
-async def test_instance_admin_manages_users_and_teams(hosted_ui: UI) -> None:
-    await seed(hosted_ui)
+async def reads(ui: UI, key: str, project: str) -> bool:
+    resp = await ui.client.post("/api/v1/map", headers={"Authorization": f"Bearer {key}"}, json={})
+    return project in resp.text
+
+
+async def test_adding_someone_creates_their_account_and_gives_them_access(hosted_ui: UI) -> None:
+    project, _ = await seed(hosted_ui)
+    await hosted_ui.login()
+    add = {"op": "add_person", "team": "eng", "email": "Wes@acme.dev", "name": "Wes Ito", "role": "member"}
+    added = await post(hosted_ui, "/ui/admin", **add, **{f"access:{project}": "read"})
+    assert "Added Wes Ito to eng" in added and "http://testserver/ui/set-password?token=" in added
+    key = re.search(r'class="secret">(cairn_pat_[\w-]+)<', added)
+    assert key and await reads(hosted_ui, key[1], project)
+    again = await post(hosted_ui, "/ui/admin", **add)
+    assert "wes@acme.dev is already in this team" in again
+
+    took = await post(hosted_ui, "/ui/admin", op="set_project_member", project=project, email="wes@acme.dev", role="")
+    assert "Took away Wes Ito&#39;s access to Platform" in took and "Can&#39;t see anything yet" in took
+    assert not await reads(hosted_ui, key[1], project)
+    off = await post(hosted_ui, "/ui/admin?view=people", op="set_user_active", email="wes@acme.dev", active="false")
+    assert "Deactivated Wes Ito" in off and "Reactivate" in off
+
+
+async def test_a_team_admin_adds_only_people_who_have_an_account(hosted_ui: UI) -> None:
+    project, _ = await seed(hosted_ui)
+    await admin(hosted_ui, "create_user", email="ada@acme.dev")
+    key = (await admin(hosted_ui, "create_user", email="wes@acme.dev"))["api_key"]
+    await admin(hosted_ui, "set_team_member", team="eng", email="wes@acme.dev", role="admin")
+    hosted_ui.api_token = key
     await hosted_ui.login()
     page = (await hosted_ui.client.get("/ui/admin")).text
-    assert "<h2>Users</h2>" in page and "root@acme.dev" in page and "<strong>eng</strong>" in page
-    assert "Platform" in page and "New project" in page
-    created = await post(hosted_ui, "/ui/admin", op="create_user", email="wes@acme.dev", name="Wes")
-    assert re.search(r'class="secret">cairn_pat_[\w-]+</div>', created)
-    assert 'class="secret">http://testserver/ui/set-password?token=' in created
-    team = await post(hosted_ui, "/ui/admin", op="set_team_member", team="eng", email="wes@acme.dev", role="member")
-    assert "Updated wes@acme.dev in eng." in team
-    made = await post(hosted_ui, "/ui/admin", op="create_team", slug="ops", admin="wes@acme.dev")
-    assert "Created team ops." in made and "<strong>ops</strong>" in made
-    assert "<strong>ops</strong>" in (await hosted_ui.client.get("/ui/admin")).text  # listed without membership
-    project = re.search(r'name="project" value="(acme:p\d+)"', page)
-    assert project
-    archived = await post(hosted_ui, "/ui/admin", op="archive_project", project=project.group(1))
-    assert "Unarchive" in archived
-    assert "Archive" in await post(hosted_ui, "/ui/admin", op="unarchive_project", project=project.group(1))
-    off = await post(hosted_ui, "/ui/admin", op="set_user_active", email="wes@acme.dev", active="false")
-    assert "Updated wes@acme.dev." in off and "Activate" in off
+    assert "Add someone" in page and "Audit log" not in page and "view=people" not in page
+    stranger = await post(hosted_ui, "/ui/admin", op="add_person", team="eng", email="eve@acme.dev")
+    assert "eve@acme.dev has no account here yet" in stranger
+    assert "Added ada@acme.dev to eng" in await post(hosted_ui, "/ui/admin", op="add_person", team="eng",
+                                                      email="ada@acme.dev", **{f"access:{project}": "write"})
 
 
-async def test_member_sees_no_users_section_and_gets_server_errors(hosted_ui: UI) -> None:
+async def test_a_member_sees_their_own_access_and_gets_server_errors(hosted_ui: UI) -> None:
     project, _ = await seed(hosted_ui)
     key = (await admin(hosted_ui, "create_user", email="wes@acme.dev"))["api_key"]
     await admin(hosted_ui, "set_team_member", team="eng", email="wes@acme.dev", role="member")
     await admin(hosted_ui, "set_project_member", project=project, email="wes@acme.dev", role="write")
     hosted_ui.api_token = key
     await hosted_ui.login()
-    page = (await hosted_ui.client.get("/ui/admin")).text
-    assert "<h2>Users</h2>" not in page and "<h2>Projects</h2>" not in page and "<strong>eng</strong>" in page
+    page = (await hosted_ui.client.get("/ui/admin?view=teams")).text
+    assert "You can write" in page and "Ask root@acme.dev for more access" in page and "Add someone" not in page
+    for hidden in ("people", "audit"):  # not theirs to see, so they get their account instead
+        assert "Signed in as" in (await hosted_ui.client.get(f"/ui/admin?view={hidden}")).text
     denied = await post(hosted_ui, "/ui/admin", op="create_user", email="eve@acme.dev")
     assert "instance admin required" in denied
     team = await post(hosted_ui, "/ui/admin", op="set_team_member", team="eng", email="root@acme.dev", role="")
@@ -102,40 +119,37 @@ async def test_member_sees_no_users_section_and_gets_server_errors(hosted_ui: UI
 
 async def test_api_keys_can_be_created_and_revoked(hosted_ui: UI) -> None:
     await hosted_ui.login()
-    created = await post(hosted_ui, "/ui/admin", op="create_key", name="laptop", read_only="true")
-    key = re.search(r'class="secret">(cairn_pat_[\w-]+)</div>', created)
-    assert key and "laptop" in created and "read_only" in created
+    account = "/ui/admin?view=account"
+    created = await post(hosted_ui, account, op="create_key", name="laptop", limit="read_only")
+    key = re.search(r'class="secret">(cairn_pat_[\w-]+)<', created)
+    assert key and "Created the key laptop" in created and "read only" in created
     hosted_ui.api_token = key[1]
     assert (await admin(hosted_ui, "whoami"))["email"] == "root@acme.dev"
-    assert key[1] not in (await hosted_ui.client.get("/ui/admin")).text
+    denied = await hosted_ui.client.post("/api/v1/admin", headers={"Authorization": f"Bearer {key[1]}"},
+                                         json={"op": "create_team", "args": {"slug": "x"}})
+    assert denied.status_code == 403
+    assert key[1] not in (await hosted_ui.client.get(account)).text
     bare = await hosted_ui.client.post("/ui/admin", data={"op": "create_key", "name": "forged"})
-    assert bare.status_code == 303 and "forged" not in (await hosted_ui.client.get("/ui/admin")).text
-    revoked = await post(hosted_ui, "/ui/admin", op="revoke_key", prefix=key[1][:16])
-    assert "Key revoked." in revoked and "revoked 20" in revoked
+    assert bare.status_code == 303 and "forged" not in (await hosted_ui.client.get(account)).text
+    revoked = await post(hosted_ui, account, op="revoke_key", prefix=key[1][:16], name="laptop")
+    assert "Revoked the key laptop" in revoked and "Revoked keys (1)" in revoked
     resp = await hosted_ui.client.post("/api/v1/admin", headers={"Authorization": f"Bearer {key[1]}"},
                                        json={"op": "whoami"})
     assert resp.status_code == 401
 
 
-async def test_archiving_a_team_hides_its_projects_and_is_audited(hosted_ui: UI) -> None:
-    project, _ = await seed(hosted_ui)
+async def test_archiving_hides_projects_until_restored_and_is_logged(hosted_ui: UI) -> None:
     await hosted_ui.login()
-
-    async def readable() -> bool:
-        return project in str(await api(hosted_ui, "map"))
-
-    assert await readable()
-    archived = await post(hosted_ui, "/ui/admin", op="archive_team", team="eng")
-    assert "Archived eng." in archived and "<option>eng</option>" not in archived  # no new projects in it
-    assert not await readable()
-    assert "Restored eng." in await post(hosted_ui, "/ui/admin", op="unarchive_team", team="eng")
-    assert await readable()
-    log = (await hosted_ui.client.get("/ui/audit")).text
-    assert log.index("unarchive_team") < log.index(">archive_team") < log.index("create_project")
-
-    key = (await admin(hosted_ui, "create_user", email="mia@acme.dev"))["api_key"]
-    hosted_ui.api_token = key
-    await hosted_ui.login()
-    refused = (await hosted_ui.client.get("/ui/audit")).text
-    assert "instance admin required" in refused and "create_team" not in refused
-    assert "Audit log" not in (await hosted_ui.client.get("/ui/admin")).text
+    root = hosted_ui.api_token
+    assert "Created the team Field Work" in await post(hosted_ui, "/ui/admin", op="create_team", name="Field Work",
+                                                       admin="root@acme.dev")
+    project = (await admin(hosted_ui, "create_project", team="field_work", slug="maps", name="Maps"))["project"]
+    for thing, name, target in (("project", "Maps", project), ("team", "Field Work", "field_work")):
+        gone = await post(hosted_ui, "/ui/admin", op=f"archive_{thing}", **{thing: target})
+        assert f"Archived the {thing} {name}" in gone and not await reads(hosted_ui, root, project)
+        back = await post(hosted_ui, "/ui/admin", op=f"unarchive_{thing}", **{thing: target})
+        assert f"Restored the {thing} {name}" in back and await reads(hosted_ui, root, project)
+    log = (await hosted_ui.client.get("/ui/admin?view=audit")).text
+    order = [log.index(line) for line in ("Restored the team Field Work", "Archived the team Field Work",
+                                          "Created the project Maps in Field Work", "Created the team Field Work")]
+    assert order == sorted(order)

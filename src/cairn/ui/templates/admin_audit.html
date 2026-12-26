@@ -1,0 +1,19 @@
+<p class="lede">Every change to people, access and what sessions are sent, newest first. Times are in UTC.</p>
+{% if rows %}
+{% set last = namespace(day="") %}
+<div class="pane grid-wrap">
+<table class="log">
+  <thead class="vh"><tr><th>Time</th><th>Who</th><th>What</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  {% if day(r.at) != last.day %}{% set last.day = day(r.at) %}<tr class="dayrow"><th colspan="3" scope="rowgroup">{{ last.day }}</th></tr>{% endif %}
+  <tr><td class="sm mu">{{ r.at[11:16] }}</td><td>{{ r.who }}</td><td>{{ r.what|linkrefs }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p class="empty">Nothing here{% if before %} before this point{% endif %}.</p>{% endif %}
+{% if before or older %}<p class="row">
+  {% if before %}<a href="?store={{ store|urlencode }}&amp;view=audit">Newest</a>{% endif %}
+  {% if older %}<a href="?store={{ store|urlencode }}&amp;view=audit&amp;before={{ older }}">Older</a>{% endif %}
+</p>{% endif %}

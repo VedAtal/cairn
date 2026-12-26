@@ -1,0 +1,42 @@
+<p class="lede">Signed in as {{ who.name }}{% if who.name != who.email %}, {{ who.email }}{% endif %}.</p>
+<div class="grid2 account">
+<section class="sec" aria-labelledby="apps">
+  <h2 class="h2" id="apps">Connected apps</h2>
+  {% if connect_url %}
+  <p class="mu">Use Cairn from Claude without installing anything: add this address as a custom connector and choose OAuth.</p>
+  <div class="secrets"><code class="secret">{{ connect_url }}</code><button class="btn" type="button" data-copy="{{ connect_url }}" data-copied="Copied">Copy</button></div>
+  {% endif %}
+  {% if connections %}
+  <ul class="list pane">
+    {% for c in connections %}<li class="sech"><span class="person"><strong>{{ c.app or "Unnamed app" }}</strong><span class="sm mu">Last active {{ day(c.used)|lower if day(c.used) != c.used[:10] else c.used[:10] }}</span></span>
+      {% call m.form("disconnect", {"client": c.client, "app": c.app}, confirm="Disconnect " ~ (c.app or "this app") ~ "? It stops working until you connect it again.") %}<button class="danger" type="submit">Disconnect</button>{% endcall %}</li>{% endfor %}
+  </ul>
+  {% else %}<p class="empty">{{ "No apps are signed in as you." if connect_url else "This server doesn't take app sign-ins." }}</p>{% endif %}
+</section>
+
+<section class="sec" aria-labelledby="keys">
+  <h2 class="h2" id="keys">API keys</h2>
+  <p class="mu">For the Cairn CLI and scripts. Give each machine its own, so you can revoke one without the others.</p>
+  {% if keys %}
+  <ul class="list pane">
+    {% for k in keys %}<li class="sech"><span class="person"><strong>{{ k.name or "No name" }}</strong>
+      <span class="sm mu"><code>{{ k.token_prefix }}…</code> {{ "read only, " if k.scopes.read_only else "no admin actions, " if k.scopes.no_admin }}created {{ k.created_at[:10] }}</span></span>
+      {% call m.form("revoke_key", {"prefix": k.token_prefix, "name": k.name}, confirm="Revoke " ~ (k.name or "this key") ~ "? Whatever uses it stops working.") %}<button class="danger" type="submit">Revoke</button>{% endcall %}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  <div class="more">
+  <details name="keys">
+    <summary class="btn">New key</summary>
+    {% call m.form("create_key", class="fields") %}
+      <label>Name <input name="name" required placeholder="Work laptop" autocomplete="off"></label>
+      <label>It can <select name="limit"><option value="">do everything you can</option><option value="no_admin">read and write, not admin</option><option value="read_only">only read</option></select></label>
+      <button type="submit">Create key</button>
+    {% endcall %}
+  </details>
+  {% if revoked %}
+  <details name="keys"><summary class="btn">Revoked keys ({{ revoked|length }})</summary>
+    <ul class="list">{% for k in revoked %}<li class="sech">{{ k.name or "No name" }} <span class="sm mu">revoked {{ k.revoked_at[:10] }}</span></li>{% endfor %}</ul></details>
+  {% endif %}
+  </div>
+</section>
+</div>
